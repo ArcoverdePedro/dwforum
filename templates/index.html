@@ -1,0 +1,18 @@
+{{define "content"}}
+<h1>Seções</h1>
+{{if .Boards}}
+<table>
+  <thead><tr><th>Seção</th><th class="num">Tópicos</th></tr></thead>
+  <tbody>
+  {{range .Boards}}
+    <tr>
+      <td><a href="/b/{{.Slug}}"><strong>{{.Name}}</strong></a>{{if .Description}}<br><small>{{.Description}}</small>{{end}}</td>
+      <td class="num">{{.Threads}}</td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p>Nenhuma seção ainda.{{if and .User .User.IsAdmin}} Crie uma no <a href="/admin">painel admin</a>.{{end}}</p>
+{{end}}
+{{end}}

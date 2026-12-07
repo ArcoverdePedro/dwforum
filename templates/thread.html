@@ -1,0 +1,48 @@
+{{define "title"}}{{.Thread.Title}} — {{.Site}}{{end}}
+{{define "content"}}
+<p class="crumbs"><a href="/">Início</a> › <a href="/b/{{.Board.Slug}}">{{.Board.Name}}</a></p>
+<h1>{{if .Thread.Locked}}🔒 {{end}}{{.Thread.Title}}</h1>
+{{$admin := and .User .User.IsAdmin}}{{$csrf := .CSRF}}
+{{if $admin}}
+<form method="post" action="/admin/threads/{{.Thread.ID}}/lock" class="inline">
+  <input type="hidden" name="csrf" value="{{$csrf}}">
+  <button class="small">{{if .Thread.Locked}}destrancar{{else}}trancar{{end}} tópico</button>
+</form>
+{{end}}
+
+{{range .Posts}}
+<article class="post" id="p{{.ID}}">
+  <div class="meta">
+    <strong>{{.Author}}</strong> · <a href="#p{{.ID}}">{{date .CreatedAt}}</a>
+    {{if $admin}}
+      <form method="post" action="/admin/posts/{{.ID}}/delete" class="inline">
+        <input type="hidden" name="csrf" value="{{$csrf}}">
+        <button class="small danger">{{if .IsFirst}}apagar tópico{{else}}apagar{{end}}</button>
+      </form>
+      <form method="post" action="/admin/ban" class="inline">
+        <input type="hidden" name="csrf" value="{{$csrf}}">
+        <input type="hidden" name="name" value="{{.Author}}">
+        <label class="inline"><input type="checkbox" name="purge" value="yes"> apagar posts</label>
+        <button class="small danger">banir</button>
+      </form>
+    {{end}}
+  </div>
+  <div class="body">{{.Body}}</div>
+</article>
+{{end}}
+
+{{template "pager" .}}
+
+{{if .User}}
+  {{if or (not .Thread.Locked) $admin}}
+  <h2>Responder</h2>
+  <form method="post" action="/t/{{.Thread.ID}}">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Mensagem <textarea name="body" rows="6" required maxlength="20000"></textarea></label>
+    <button>Responder</button>
+  </form>
+  {{else}}<p>Tópico trancado.</p>{{end}}
+{{else}}
+<p><a href="/login">Entre</a> para responder.</p>
+{{end}}
+{{end}}

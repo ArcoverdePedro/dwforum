@@ -1,0 +1,38 @@
+{{define "title"}}{{.Board.Name}} — {{.Site}}{{end}}
+{{define "content"}}
+<p class="crumbs"><a href="/">Início</a> › {{.Board.Name}}</p>
+<h1>{{.Board.Name}}</h1>
+{{if .Board.Description}}<p>{{.Board.Description}}</p>{{end}}
+
+{{if .Threads}}
+<table>
+  <thead><tr><th>Tópico</th><th>Autor</th><th class="num">Respostas</th><th>Última atividade</th></tr></thead>
+  <tbody>
+  {{range .Threads}}
+    <tr>
+      <td>{{if .Locked}}🔒 {{end}}<a href="/t/{{.ID}}">{{.Title}}</a></td>
+      <td>{{.Author}}</td>
+      <td class="num">{{.Replies}}</td>
+      <td><small>{{date .BumpedAt}}</small></td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p>Nenhum tópico ainda.</p>
+{{end}}
+
+{{template "pager" .}}
+
+{{if .User}}
+<h2>Novo tópico</h2>
+<form method="post" action="/b/{{.Board.Slug}}">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label>Título <input name="title" required minlength="3" maxlength="120"></label>
+  <label>Mensagem <textarea name="body" rows="8" required maxlength="20000"></textarea></label>
+  <button>Publicar</button>
+</form>
+{{else}}
+<p><a href="/login">Entre</a> para criar um tópico.</p>
+{{end}}
+{{end}}

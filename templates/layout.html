@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>{{block "title" .}}{{.Site}}{{end}}</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <a class="brand" href="/">{{.Site}}</a>
+  <nav>
+    {{if .User}}
+      <span>{{.User.Name}}</span>
+      {{if .User.IsAdmin}}<a href="/admin">admin</a>{{end}}
+      <form method="post" action="/logout" class="inline">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <button class="link">sair</button>
+      </form>
+    {{else}}
+      <a href="/login">entrar</a>
+      {{if .RegOpen}}<a href="/register">cadastrar</a>{{end}}
+    {{end}}
+  </nav>
+</header>
+<main>
+{{template "content" .}}
+</main>
+</body>
+</html>
+{{define "pager"}}{{if gt .Pages 1}}
+<p class="pager">Página:
+  {{$cur := .Page}}{{$base := .Base}}
+  {{range $n := seq .Pages}}
+    {{if eq $n $cur}}<strong>{{$n}}</strong>{{else}}<a href="{{$base}}?p={{$n}}">{{$n}}</a>{{end}}
+  {{end}}
+</p>
+{{end}}{{end}}

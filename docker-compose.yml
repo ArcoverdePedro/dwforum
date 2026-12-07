@@ -1,0 +1,41 @@
+# Production stack: the forum has NO network at all; Tor reaches it via a Unix socket.
+# Images come from the GitLab registry (set REGISTRY_IMAGE in .env).
+services:
+  forum:
+    image: ${REGISTRY_IMAGE:?set REGISTRY_IMAGE in .env}/forum:latest
+    build: .
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      FORUM_TITLE: ${FORUM_TITLE:-Fórum}
+      FORUM_REGISTRATION_OPEN: ${FORUM_REGISTRATION_OPEN:-true}
+      FORUM_POST_COOLDOWN: ${FORUM_POST_COOLDOWN:-20}
+    volumes:
+      - forum-data:/data
+      - forum-sock:/run/forum
+    logging: &logging
+      driver: local
+      options: { max-size: "5m", max-file: "2" }
+
+  tor:
+    image: ${REGISTRY_IMAGE:?set REGISTRY_IMAGE in .env}/tor:latest
+    build: ./tor
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      forum:
+        condition: service_healthy
+    volumes:
+      - tor-data:/var/lib/tor   # holds the onion private key: BACK IT UP
+      - forum-sock:/run/forum
+    logging: *logging
+
+volumes:
+  forum-data:
+  forum-sock:
+  tor-data:

@@ -1,0 +1,10 @@
+{{define "title"}}Entrar — {{.Site}}{{end}}
+{{define "content"}}
+<h1>Entrar</h1>
+<form method="post" action="/login" class="narrow">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label>Nome <input name="name" required autocomplete="username"></label>
+  <label>Senha <input name="password" type="password" required autocomplete="current-password"></label>
+  <button>Entrar</button>
+</form>
+{{end}}

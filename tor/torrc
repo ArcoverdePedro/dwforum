@@ -1,0 +1,12 @@
+DataDirectory /var/lib/tor
+Log notice stdout
+# No SOCKS client: this Tor only publishes the onion service.
+SocksPort 0
+
+HiddenServiceDir /var/lib/tor/forum
+HiddenServicePort 80 unix:/run/forum/forum.sock
+
+# DoS protection for the onion service.
+HiddenServiceEnableIntroDoSDefense 1
+HiddenServiceMaxStreams 200
+HiddenServiceMaxStreamsCloseCircuit 1

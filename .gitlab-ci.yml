@@ -1,0 +1,132 @@
+# Pipeline:
+#   test     -> gofmt, go vet, go test, govulncheck
+#   build    -> build both images and push them tagged with the commit SHA
+#   scan     -> Trivy: fail on fixable HIGH/CRITICAL vulnerabilities
+#   release  -> (default branch only) promote SHA images to :latest,
+#               which the server pulls automatically (deploy/update.sh)
+#   renovate -> (scheduled, RENOVATE=true) opens/auto-merges dependency MRs
+#
+# Schedules to create in Build > Pipeline schedules (see README):
+#   * "rebuild" weekly, no variables  -> fresh base images + Alpine/Tor patches
+#   * "renovate" daily, RENOVATE=true -> dependency updates
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS && $CI_PIPELINE_SOURCE == "push"
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+stages: [test, build, scan, release, renovate]
+
+variables:
+  FORUM_IMAGE: $CI_REGISTRY_IMAGE/forum:$CI_COMMIT_SHA
+  TOR_IMAGE: $CI_REGISTRY_IMAGE/tor:$CI_COMMIT_SHA
+
+.pipeline:
+  rules:
+    - if: $RENOVATE == "true"
+      when: never
+    - when: on_success
+
+.go:
+  extends: .pipeline
+  image: golang:1.27-alpine
+  variables:
+    GOPATH: $CI_PROJECT_DIR/.go
+    GOCACHE: $CI_PROJECT_DIR/.go/cache
+  cache:
+    key:
+      files: [go.sum]
+    paths: [.go/pkg/mod]
+
+test:
+  extends: .go
+  stage: test
+  script:
+    - test -z "$(gofmt -l *.go)" || { gofmt -l *.go; exit 1; }
+    - go vet ./...
+    - go test ./...
+
+govulncheck:
+  extends: .go
+  stage: test
+  script:
+    - go tool govulncheck ./...
+
+build:
+  extends: .pipeline
+  stage: build
+  image: docker:29
+  services: ["docker:29-dind"]
+  variables:
+    DOCKER_TLS_CERTDIR: /certs
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+  script:
+    - docker build --pull --no-cache -t "$FORUM_IMAGE" .
+    - docker build --pull --no-cache -t "$TOR_IMAGE" tor
+    - docker push "$FORUM_IMAGE"
+    - docker push "$TOR_IMAGE"
+
+.trivy:
+  extends: .pipeline
+  stage: scan
+  image:
+    name: aquasec/trivy:0.77.0
+    entrypoint: [""]
+  variables:
+    TRIVY_USERNAME: $CI_REGISTRY_USER
+    TRIVY_PASSWORD: $CI_REGISTRY_PASSWORD
+    TRIVY_CACHE_DIR: .trivycache
+  cache:
+    key: trivy
+    paths: [.trivycache]
+  script:
+    - trivy image --exit-code 1 --ignore-unfixed --severity HIGH,CRITICAL "$IMAGE"
+
+scan:forum:
+  extends: .trivy
+  variables:
+    IMAGE: $FORUM_IMAGE
+
+scan:tor:
+  extends: .trivy
+  variables:
+    IMAGE: $TOR_IMAGE
+
+release:
+  stage: release
+  image:
+    name: gcr.io/go-containerregistry/crane:debug
+    entrypoint: [""]
+  rules:
+    - if: $RENOVATE == "true"
+      when: never
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script:
+    - crane auth login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD"
+    - crane tag "$FORUM_IMAGE" latest
+    - crane tag "$TOR_IMAGE" latest
+
+renovate:
+  stage: renovate
+  image: renovate/renovate:45.19.0
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $RENOVATE == "true"
+  variables:
+    RENOVATE_PLATFORM: gitlab
+    RENOVATE_ENDPOINT: $CI_API_V4_URL
+    RENOVATE_REPOSITORIES: $CI_PROJECT_PATH
+    RENOVATE_ONBOARDING: "false"
+    RENOVATE_REQUIRE_CONFIG: required
+    RENOVATE_GIT_AUTHOR: "Renovate Bot <renovate-bot@noreply.invalid>"
+    RENOVATE_BASE_DIR: $CI_PROJECT_DIR/.renovate
+    LOG_LEVEL: info
+  cache:
+    key: renovate
+    paths: [.renovate]
+  script:
+    # RENOVATE_TOKEN must be a masked CI/CD variable (project access token,
+    # role Maintainer, scopes api + write_repository).
+    - renovate

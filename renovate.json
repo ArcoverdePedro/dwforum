@@ -1,0 +1,44 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "docker:pinDigests",
+    ":disableDependencyDashboard"
+  ],
+  "timezone": "America/Sao_Paulo",
+  "prHourlyLimit": 0,
+  "prConcurrentLimit": 10,
+  "osvVulnerabilityAlerts": true,
+  "postUpdateOptions": [
+    "gomodTidy",
+    "gomodUpdateImportPaths"
+  ],
+  "platformAutomerge": true,
+  "packageRules": [
+    {
+      "description": "Merge automatically everything that is not a major bump once CI passes",
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "pinDigest",
+        "digest"
+      ],
+      "automerge": true
+    },
+    {
+      "description": "Keep the Go toolchain (Dockerfile + CI image + go.mod directive) in one MR",
+      "matchPackageNames": [
+        "golang",
+        "go"
+      ],
+      "groupName": "go toolchain"
+    }
+  ],
+  "vulnerabilityAlerts": {
+    "automerge": true,
+    "labels": [
+      "security"
+    ]
+  }
+}
