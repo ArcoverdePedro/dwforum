@@ -69,6 +69,15 @@ func openDB(path string) (*sql.DB, error) {
 		_ = db.Close() // already failing; the schema error is the one to report
 		return nil, err
 	}
+	// A brand-new database starts with one section, so the forum works at once.
+	// user_version marks it as set up: deleting that section later sticks.
+	if _, err := db.Exec(`
+		INSERT INTO boards (slug, name) SELECT 'geral', 'Geral'
+		WHERE (SELECT user_version FROM pragma_user_version) = 0 AND NOT EXISTS (SELECT 1 FROM boards);
+		PRAGMA user_version = 1;`); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return db, nil
 }
 
@@ -88,6 +97,15 @@ type ThreadRow struct {
 	Replies  int
 	Locked   bool
 	BumpedAt int64
+}
+
+type UserRow struct {
+	ID        int64
+	Name      string
+	IsAdmin   bool
+	Banned    bool
+	CreatedAt int64
+	Posts     int
 }
 
 type Post struct {
@@ -285,4 +303,71 @@ func (a *app) banUser(ctx context.Context, name string, purge bool) (bool, error
 		}
 	}
 	return true, tx.Commit()
+}
+
+// listUsers returns one page of accounts, newest first.
+func (a *app) listUsers(ctx context.Context, page int) ([]UserRow, int, error) {
+	var total int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := a.db.QueryContext(ctx, `
+		SELECT u.id, u.name, u.is_admin, u.banned, u.created_at,
+		       (SELECT COUNT(*) FROM posts p WHERE p.user_id = u.id)
+		FROM users u ORDER BY u.id DESC LIMIT ? OFFSET ?`, perPage, (page-1)*perPage)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var out []UserRow
+	for rows.Next() {
+		var u UserRow
+		if err := rows.Scan(&u.ID, &u.Name, &u.IsAdmin, &u.Banned, &u.CreatedAt, &u.Posts); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, u)
+	}
+	return out, total, rows.Err()
+}
+
+// The user-management queries below never touch admin accounts.
+
+func (a *app) unbanUser(ctx context.Context, id int64) error {
+	_, err := a.db.ExecContext(ctx, `UPDATE users SET banned = 0 WHERE id = ? AND is_admin = 0`, id)
+	return err
+}
+
+// deleteUser removes the account and, through ON DELETE CASCADE, its
+// sessions, its threads (with every reply in them) and its posts.
+func (a *app) deleteUser(ctx context.Context, id int64) (bool, error) {
+	res, err := a.db.ExecContext(ctx, `DELETE FROM users WHERE id = ? AND is_admin = 0`, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// setPassword replaces the password and logs the user out everywhere.
+// It returns the user's name, or "" if there is no such non-admin user.
+func (a *app) setPassword(ctx context.Context, id int64, hash []byte) (string, error) {
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var name string
+	err = tx.QueryRowContext(ctx, `SELECT name FROM users WHERE id = ? AND is_admin = 0`, id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET pass_hash = ? WHERE id = ?`, hash, id); err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, id); err != nil {
+		return "", err
+	}
+	return name, tx.Commit()
 }

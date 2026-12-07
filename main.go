@@ -50,7 +50,7 @@ func loadConfig() config {
 
 func main() {
 	healthcheck := flag.Bool("healthcheck", false, "check that the local server answers and exit")
-	makeAdmin := flag.String("make-admin", "", "grant admin rights to an existing user and exit")
+	adminName := flag.String("make-admin", "", "make this user an admin (creating the account if needed) and exit")
 	backup := flag.String("backup", "", "write a consistent copy of the database to this path and exit")
 	flag.Parse()
 	cfg := loadConfig()
@@ -73,15 +73,16 @@ func main() {
 		return
 	}
 
-	if *makeAdmin != "" {
-		res, err := db.Exec(`UPDATE users SET is_admin = 1 WHERE name = ?`, *makeAdmin)
+	if *adminName != "" {
+		pw, err := makeAdmin(db, *adminName)
 		if err != nil {
-			log.Fatal(err)
+			log.Fatalf("make-admin: %v", err)
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			log.Fatalf("user %q not found (register it on the site first)", *makeAdmin)
+		if pw == "" {
+			fmt.Printf("%s is now an admin (existing account, password unchanged)\n", *adminName)
+		} else {
+			fmt.Printf("admin account created\n  name:     %s\n  password: %s\n", *adminName, pw)
 		}
-		fmt.Printf("%s is now an admin\n", *makeAdmin)
 		return
 	}
 
@@ -125,6 +126,28 @@ func main() {
 		log.Fatal(err)
 	}
 	<-done
+}
+
+// makeAdmin promotes name to admin. If the account does not exist it creates
+// it with a random password and returns that password; otherwise it returns "".
+func makeAdmin(db *sql.DB, name string) (string, error) {
+	if !nameRe.MatchString(name) {
+		return "", fmt.Errorf("invalid name %q: use 3 to 24 of A-Z a-z 0-9 _ -", name)
+	}
+	res, err := db.Exec(`UPDATE users SET is_admin = 1, banned = 0 WHERE name = ?`, name)
+	if err != nil {
+		return "", err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return "", nil
+	}
+	pw := randToken()[:20]
+	hash, err := hashPassword(pw)
+	if err != nil {
+		return "", err
+	}
+	_, err = db.Exec(`INSERT INTO users (name, pass_hash, is_admin, created_at) VALUES (?, ?, 1, ?)`, name, hash, now())
+	return pw, err
 }
 
 // backupDB writes a consistent copy of the database to path. It writes to a

@@ -92,7 +92,7 @@ func TestForumFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if code, _ := admin.post("/admin/boards", url.Values{"slug": {"geral"}, "name": {"Geral"}, "description": {"Papo geral"}}); code != 200 {
+	if code, _ := admin.post("/admin/boards", url.Values{"slug": {"avisos"}, "name": {"Avisos"}, "description": {"Recados"}}); code != 200 {
 		t.Fatalf("create board: %d", code)
 	}
 
@@ -362,5 +362,115 @@ func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A new database has one section; once deleted, it does not come back.
+func TestSeedBoard(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "forum.db")
+	db, err := openDB(path)
+	must(t, err)
+	var n int
+	must(t, db.QueryRow(`SELECT COUNT(*) FROM boards WHERE slug = 'geral'`).Scan(&n))
+	if n != 1 {
+		t.Fatalf("new database has %d 'geral' sections", n)
+	}
+	_, err = db.Exec(`DELETE FROM boards`)
+	must(t, err)
+	must(t, db.Close())
+	db, err = openDB(path)
+	must(t, err)
+	defer db.Close()
+	must(t, db.QueryRow(`SELECT COUNT(*) FROM boards`).Scan(&n))
+	if n != 0 {
+		t.Fatal("deleted section came back after restart")
+	}
+}
+
+// -make-admin creates the account with a working password, or promotes it.
+func TestMakeAdmin(t *testing.T) {
+	a, srv := newTestApp(t)
+	pw, err := makeAdmin(a.db, "chefe")
+	must(t, err)
+	if len(pw) != 20 {
+		t.Fatalf("password %q", pw)
+	}
+	c := newClient(t, srv)
+	if code, body := c.post("/login", url.Values{"name": {"chefe"}, "password": {pw}}); code != 200 || !strings.Contains(body, "admin") {
+		t.Fatalf("new admin cannot log in: %d", code)
+	}
+	newClient(t, srv).register("bia")
+	if pw, err := makeAdmin(a.db, "bia"); err != nil || pw != "" {
+		t.Fatalf("promote existing: %q %v", pw, err)
+	}
+	if _, err := makeAdmin(a.db, "x y"); err == nil {
+		t.Fatal("invalid name accepted")
+	}
+}
+
+// Admins can unban, reset passwords and delete accounts; other admins are safe.
+func TestAdminManagesUsers(t *testing.T) {
+	a, srv := newTestApp(t)
+	pw, err := makeAdmin(a.db, "chefe")
+	must(t, err)
+	admin := newClient(t, srv)
+	admin.post("/login", url.Values{"name": {"chefe"}, "password": {pw}})
+	a.loginLim = newLimiter(0) // this test logs in as davi several times in a row
+	user := newClient(t, srv)
+	user.register("davi")
+	user.post("/b/geral", url.Values{"title": {"meu tópico"}, "body": {"oi"}})
+	var id int64
+	must(t, a.db.QueryRow(`SELECT id FROM users WHERE name = 'davi'`).Scan(&id))
+
+	if _, body := admin.get("/admin"); !strings.Contains(body, "davi") {
+		t.Fatal("user list does not show davi")
+	}
+
+	// Ban, then unban: the account can log in again.
+	admin.post("/admin/ban", url.Values{"name": {"davi"}})
+	admin.post(fmt.Sprintf("/admin/users/%d/unban", id), url.Values{})
+	if code, _ := newClient(t, srv).post("/login", url.Values{"name": {"davi"}, "password": {"correct horse battery"}}); code != 200 {
+		t.Fatalf("unbanned user cannot log in: %d", code)
+	}
+
+	// New password: shown to the admin, old sessions end, old password fails.
+	code, body := admin.post(fmt.Sprintf("/admin/users/%d/password", id), url.Values{})
+	i := strings.Index(body, "Nova senha de davi: ")
+	if code != 200 || i < 0 {
+		t.Fatalf("reset password: %d", code)
+	}
+	newPw := body[i+len("Nova senha de davi: ") : i+len("Nova senha de davi: ")+20]
+	if _, body := user.get("/"); strings.Contains(body, "davi") {
+		t.Fatal("old session survived password reset")
+	}
+	if code, _ := newClient(t, srv).post("/login", url.Values{"name": {"davi"}, "password": {newPw}}); code != 200 {
+		t.Fatalf("new password does not work: %d", code)
+	}
+
+	// Delete needs the checkbox, then removes the account and its content.
+	if code, _ := admin.post(fmt.Sprintf("/admin/users/%d/delete", id), url.Values{}); code != 400 {
+		t.Fatalf("delete without confirm: %d", code)
+	}
+	admin.post(fmt.Sprintf("/admin/users/%d/delete", id), url.Values{"confirm": {"yes"}})
+	var users, threads int
+	must(t, a.db.QueryRow(`SELECT COUNT(*) FROM users WHERE name = 'davi'`).Scan(&users))
+	must(t, a.db.QueryRow(`SELECT COUNT(*) FROM threads`).Scan(&threads))
+	if users != 0 || threads != 0 {
+		t.Fatalf("after delete: %d users, %d threads", users, threads)
+	}
+
+	// Admin accounts cannot be deleted or reset through the site.
+	var adminID int64
+	must(t, a.db.QueryRow(`SELECT id FROM users WHERE name = 'chefe'`).Scan(&adminID))
+	if code, _ := admin.post(fmt.Sprintf("/admin/users/%d/delete", adminID), url.Values{"confirm": {"yes"}}); code != 404 {
+		t.Fatalf("deleting an admin: %d", code)
+	}
+	if code, _ := admin.post(fmt.Sprintf("/admin/users/%d/password", adminID), url.Values{}); code != 404 {
+		t.Fatalf("resetting an admin password: %d", code)
+	}
+
+	// Regular users cannot use any of it.
+	if code, _ := user.post(fmt.Sprintf("/admin/users/%d/delete", adminID), url.Values{"confirm": {"yes"}}); code != 404 {
+		t.Fatalf("non-admin reached delete: %d", code)
 	}
 }

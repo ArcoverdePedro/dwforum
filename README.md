@@ -9,61 +9,63 @@ Fórum minimalista para rodar como **serviço onion (Tor)**, feito para quase n�
 - Contas sem e-mail, sessões com tokens com hash, CSRF em todos os formulários, bcrypt, intervalo mínimo entre posts e limite de cadastros.
 - Moderação: criar/apagar seções, apagar posts/tópicos, trancar tópicos, banir (com opção de apagar todo o conteúdo do usuário).
 
-## Como a atualização automática funciona
-
-```
-Renovate (pipeline agendado diário)
-   └─ abre MR de dependência (Go, imagens Docker, imagens do CI, o próprio Renovate)
-        └─ CI: testes + govulncheck + build + Trivy
-             └─ passou? merge automático (exceto updates "major")
-                  └─ CI na main promove as imagens para :latest
-                       └─ servidor: timer systemd diário → backup + pull + restart
-
-Rebuild semanal (pipeline agendado) → imagens base novas + patches do Alpine/Tor
-```
-
-Você só precisa olhar o GitLab se um MR "major" ficar aberto ou se um pipeline falhar (o GitLab avisa por e-mail).
-
-## Configuração no GitLab (uma vez só)
-
-1. **Settings → Merge requests**: marque *Pipelines must succeed*. É isso que impede o Renovate de fazer merge de algo quebrado.
-2. **Settings → Access tokens**: crie um *Project access token* com role **Maintainer** e escopos `api` e `write_repository`.
-3. **Settings → CI/CD → Variables**: adicione `RENOVATE_TOKEN` com esse token (Masked + Protected).
-   Opcional: `GITHUB_COM_TOKEN` (token do GitHub sem permissões) para o Renovate trazer changelogs.
-4. **Build → Pipeline schedules**, na branch `main`:
-   - `renovate`: diário (ex.: `0 3 * * *`), variável `RENOVATE=true`.
-   - `rebuild`: semanal (ex.: `0 2 * * 1`), sem variáveis.
-5. **Settings → Packages and registries → Cleanup policies**: ative a limpeza das tags antigas (mantenha `latest`), pois cada commit gera uma tag.
-
-O CI usa `docker:dind` no build, que funciona nos runners compartilhados do GitLab.com. Em runner próprio, ele precisa de `privileged = true`.
-
-## Instalação no servidor
+## Subir (no servidor)
 
 Requisitos: Linux com Docker e o plugin Compose. Em Debian/Ubuntu, ative também as atualizações automáticas do sistema (`apt install unattended-upgrades`).
 
 ```sh
-sudo git clone <url-deste-repo> /opt/dwforum
-cd /opt/dwforum
-sudo cp .env.example .env && sudo nano .env      # ajuste REGISTRY_IMAGE e o título
+sudo git clone <url-deste-repo> /opt/dwforum && cd /opt/dwforum
+sudo cp .env.example .env                                   # opcional: mude FORUM_TITLE
+sudo docker compose up -d --build                           # constrói e sobe (alguns minutos na 1ª vez)
+sudo docker compose exec forum /forum -make-admin SEU_NOME  # cria o admin e mostra a senha
+sudo docker compose exec tor cat /var/lib/tor/forum/hostname   # seu endereço .onion (1-2 min)
 
-# Só se o projeto for privado: crie um Deploy token (read_registry) e faça login
-sudo docker login registry.gitlab.com
-
-sudo docker compose pull && sudo docker compose up -d
-sudo docker compose exec tor cat /var/lib/tor/forum/hostname   # seu endereço .onion
-
-# Atualização automática diária
+# Atualização automática diária (backup + imagens novas + restart)
 sudo cp deploy/forum-update.service deploy/forum-update.timer /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now forum-update.timer
 ```
 
-Depois, cadastre sua conta pelo site e torne-a admin:
+Pronto: o fórum já vem com a seção **Geral**. Guarde a senha que o `-make-admin` mostrou (ela não aparece de novo).
+Se você já tem conta no site, o mesmo comando só a promove a admin.
 
-```sh
-sudo docker compose exec forum /forum -make-admin SEU_NOME
+Pelo link **admin** no topo da página você:
+- cria e apaga seções;
+- vê os usuários e pode banir, desbanir, gerar uma nova senha (para quem esqueceu) ou apagar a conta com todos os posts;
+- em cada tópico, apaga posts ou o tópico inteiro, tranca o tópico e bane o autor.
+
+A atualização diária reconstrói as imagens sobre as bases mais novas (e do zero às segundas, para pegar correções do Alpine e do Tor). O código do fórum só muda quando você atualizar o repositório (`git pull`).
+
+## Opcional: imagens prontas pela CI do GitLab
+
+Em vez de construir no servidor, o servidor pode baixar as imagens que a CI testa e publica, com o Renovate atualizando dependências sozinho:
+
+```
+Renovate (pipeline agendado diário)
+   └─ abre MR de dependência (Go, imagens Docker, imagens do CI, o próprio Renovate)
+        └─ CI: testes + lint + govulncheck + build + Trivy
+             └─ passou? merge automático (exceto updates "major")
+                  └─ CI na main promove as imagens para :latest
+                       └─ servidor: timer diário → backup + pull + restart
+Rebuild semanal (pipeline agendado) → imagens base novas + patches do Alpine/Tor
 ```
 
-Pelo link **admin** no topo da página, crie as seções do fórum.
+Atenção: assim o servidor se conecta ao GitLab todo dia, o que liga a conta do projeto ao IP do servidor nos registros do GitLab.
+
+Configuração no GitLab (uma vez só):
+
+1. **Settings → Repository**: branch padrão `main`, protegida.
+2. **Settings → Merge requests**: marque *Pipelines must succeed*. É isso que impede o Renovate de fazer merge de algo quebrado.
+3. **Settings → Access tokens**: crie um *Project access token* com role **Maintainer** e escopos `api` e `write_repository`.
+4. **Settings → CI/CD → Variables**: adicione `RENOVATE_TOKEN` com esse token (Masked + Protected).
+   Opcional: `GITHUB_COM_TOKEN` (token do GitHub sem permissões) para o Renovate trazer changelogs.
+5. **Build → Pipeline schedules**, na branch `main` (fuso UTC):
+   - `renovate`: diário (ex.: `0 3 * * *`), variável `RENOVATE=true`.
+   - `rebuild`: semanal (ex.: `0 2 * * 1`), sem variáveis.
+6. **Settings → Packages and registries → Cleanup policies**: ative a limpeza das tags antigas (mantenha `latest`).
+
+O CI usa `docker:dind` no build, que funciona nos runners compartilhados do GitLab.com. Em runner próprio, ele precisa de `privileged = true`.
+
+No servidor, descomente as duas linhas do registry no `.env`, faça `sudo docker login registry.gitlab.com` (Deploy token `read_registry`, se o projeto for privado) e `sudo docker compose pull && sudo docker compose up -d`.
 
 ## Backups: a única coisa que você precisa guardar
 

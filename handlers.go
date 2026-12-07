@@ -112,6 +112,9 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /admin/posts/{id}/delete", a.requireAdmin(a.adminDeletePost))
 	mux.HandleFunc("POST /admin/threads/{id}/lock", a.requireAdmin(a.adminToggleLock))
 	mux.HandleFunc("POST /admin/ban", a.requireAdmin(a.adminBan))
+	mux.HandleFunc("POST /admin/users/{id}/unban", a.requireAdmin(a.adminUnban))
+	mux.HandleFunc("POST /admin/users/{id}/password", a.requireAdmin(a.adminResetPassword))
+	mux.HandleFunc("POST /admin/users/{id}/delete", a.requireAdmin(a.adminDeleteUser))
 
 	return securityHeaders(a.withCSRF(a.withUser(mux)))
 }
@@ -481,7 +484,15 @@ func (a *app) adminPage(w http.ResponseWriter, r *http.Request) {
 		a.serverError(w, r, err)
 		return
 	}
-	a.render(w, r, http.StatusOK, "admin", map[string]any{"Boards": boards})
+	page := pageParam(r)
+	users, total, err := a.listUsers(r.Context(), page)
+	if err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	a.render(w, r, http.StatusOK, "admin", map[string]any{
+		"Boards": boards, "Users": users, "Page": page, "Pages": pageCount(total), "Base": "/admin",
+	})
 }
 
 func (a *app) adminCreateBoard(w http.ResponseWriter, r *http.Request) {
@@ -562,4 +573,67 @@ func (a *app) adminBan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.render(w, r, http.StatusOK, "error", map[string]any{"Status": "OK", "Message": "Usuário " + name + " banido."})
+}
+
+func (a *app) adminUnban(w http.ResponseWriter, r *http.Request) {
+	id, ok := idParam(r)
+	if !ok {
+		a.notFound(w, r)
+		return
+	}
+	if err := a.unbanUser(r.Context(), id); err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	http.Redirect(w, r, "/admin", http.StatusSeeOther)
+}
+
+// adminResetPassword gives the user a new random password, shown once to
+// the admin, who passes it on. There is no e-mail to recover accounts.
+func (a *app) adminResetPassword(w http.ResponseWriter, r *http.Request) {
+	id, ok := idParam(r)
+	if !ok {
+		a.notFound(w, r)
+		return
+	}
+	pw := randToken()[:20]
+	if !a.tryPasswordSlot() {
+		a.fail(w, r, http.StatusTooManyRequests, "Servidor ocupado. Tente de novo em alguns segundos.")
+		return
+	}
+	hash, err := hashPassword(pw)
+	a.releasePasswordSlot()
+	if err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	name, err := a.setPassword(r.Context(), id, hash)
+	if err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	if name == "" {
+		a.fail(w, r, http.StatusNotFound, "Usuário não encontrado (ou é admin).")
+		return
+	}
+	a.render(w, r, http.StatusOK, "error", map[string]any{"Status": "OK",
+		"Message": "Nova senha de " + name + ": " + pw + " (anote agora: ela não aparece de novo)"})
+}
+
+func (a *app) adminDeleteUser(w http.ResponseWriter, r *http.Request) {
+	id, ok := idParam(r)
+	if !ok || r.PostForm.Get("confirm") != "yes" {
+		a.fail(w, r, http.StatusBadRequest, "Marque a confirmação para apagar a conta.")
+		return
+	}
+	found, err := a.deleteUser(r.Context(), id)
+	if err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	if !found {
+		a.fail(w, r, http.StatusNotFound, "Usuário não encontrado (ou é admin).")
+		return
+	}
+	http.Redirect(w, r, "/admin", http.StatusSeeOther)
 }
