@@ -25,7 +25,7 @@ func newTestApp(t *testing.T) (*app, *httptest.Server) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { _ = db.Close() })
 	a, err := newApp(db, config{title: "Teste", regOpen: true})
 	if err != nil {
 		t.Fatal(err)
@@ -181,7 +181,7 @@ func TestSecurityHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	csp := resp.Header.Get("Content-Security-Policy")
 	if !strings.Contains(csp, "default-src 'none'") || strings.Contains(csp, "script-src") {
 		t.Fatalf("unexpected CSP: %q", csp)
@@ -215,7 +215,8 @@ func TestDeleteCascades(t *testing.T) {
 	a, srv := newTestApp(t)
 	admin := newClient(t, srv)
 	admin.register("admin")
-	a.db.Exec(`UPDATE users SET is_admin = 1 WHERE name = 'admin'`)
+	_, err := a.db.Exec(`UPDATE users SET is_admin = 1 WHERE name = 'admin'`)
+	must(t, err)
 	a.regLimit = newLimiter(0)
 	bob := newClient(t, srv)
 	bob.register("bob")
@@ -236,7 +237,7 @@ func TestDeleteCascades(t *testing.T) {
 		t.Fatalf("setup: %d posts", n)
 	}
 	var first int64
-	a.db.QueryRow(`SELECT MIN(id) FROM posts WHERE thread_id = 1`).Scan(&first)
+	must(t, a.db.QueryRow(`SELECT MIN(id) FROM posts WHERE thread_id = 1`).Scan(&first))
 	admin.post(fmt.Sprintf("/admin/posts/%d/delete", first), url.Values{})
 	if n := countPosts(); n != 0 {
 		t.Fatalf("deleting the opening post left %d posts", n)
@@ -246,10 +247,10 @@ func TestDeleteCascades(t *testing.T) {
 	admin.post("/b/geral", url.Values{"title": {"segundo"}, "body": {"abre"}})
 	bob.post("/t/2", url.Values{"body": {"resposta"}})
 	var boardID int64
-	a.db.QueryRow(`SELECT id FROM boards WHERE slug = 'geral'`).Scan(&boardID)
+	must(t, a.db.QueryRow(`SELECT id FROM boards WHERE slug = 'geral'`).Scan(&boardID))
 	admin.post(fmt.Sprintf("/admin/boards/%d/delete", boardID), url.Values{"confirm": {"yes"}})
 	var threads int
-	a.db.QueryRow(`SELECT COUNT(*) FROM threads`).Scan(&threads)
+	must(t, a.db.QueryRow(`SELECT COUNT(*) FROM threads`).Scan(&threads))
 	if n := countPosts(); n != 0 || threads != 0 {
 		t.Fatalf("deleting the board left %d threads, %d posts", threads, n)
 	}
@@ -259,7 +260,8 @@ func TestDeleteCascades(t *testing.T) {
 func TestPostCooldownParallel(t *testing.T) {
 	a, srv := newTestApp(t)
 	a.postLim = newLimiter(60e9)
-	a.db.Exec(`INSERT INTO boards (slug, name) VALUES ('b', 'B')`)
+	_, err := a.db.Exec(`INSERT INTO boards (slug, name) VALUES ('b', 'B')`)
+	must(t, err)
 	c := newClient(t, srv)
 	c.register("eve")
 	tok := c.csrf()
@@ -270,13 +272,13 @@ func TestPostCooldownParallel(t *testing.T) {
 			defer wg.Done()
 			resp, err := c.c.PostForm(srv.URL+"/b/b", url.Values{"csrf": {tok}, "title": {"spam spam"}, "body": {"x"}})
 			if err == nil {
-				resp.Body.Close()
+				_ = resp.Body.Close()
 			}
 		}()
 	}
 	wg.Wait()
 	var n int
-	a.db.QueryRow(`SELECT COUNT(*) FROM threads`).Scan(&n)
+	must(t, a.db.QueryRow(`SELECT COUNT(*) FROM threads`).Scan(&n))
 	if n != 1 {
 		t.Fatalf("expected 1 thread despite parallel posts, got %d", n)
 	}
@@ -285,7 +287,8 @@ func TestPostCooldownParallel(t *testing.T) {
 // A 20000-character post in a non-Latin script must fit the body cap.
 func TestLongNonLatinPost(t *testing.T) {
 	a, srv := newTestApp(t)
-	a.db.Exec(`INSERT INTO boards (slug, name) VALUES ('b', 'B')`)
+	_, err := a.db.Exec(`INSERT INTO boards (slug, name) VALUES ('b', 'B')`)
+	must(t, err)
 	c := newClient(t, srv)
 	c.register("ivan")
 	if code, _ := c.post("/b/b", url.Values{"title": {"russo"}, "body": {strings.Repeat("д", 20000)}}); code != 200 {
@@ -332,7 +335,7 @@ func TestNoDefaultPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != 404 {
 		t.Fatalf("PUT: %d", resp.StatusCode)
 	}
@@ -340,7 +343,7 @@ func TestNoDefaultPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/css") {
 		t.Fatalf("style.css: %d %s", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
@@ -352,5 +355,12 @@ func TestBodyTooLarge(t *testing.T) {
 	c := newClient(t, srv)
 	if code, _ := c.post("/register", url.Values{"name": {strings.Repeat("a", 300<<10)}}); code != 413 {
 		t.Fatalf("expected 413, got %d", code)
+	}
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
 }

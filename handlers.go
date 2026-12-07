@@ -92,7 +92,7 @@ func (a *app) routes() http.Handler {
 		http.ServeContent(w, r, r.PathValue("file"), time.Time{}, bytes.NewReader(b))
 	})
 	mux.HandleFunc("/", a.notFound)
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) })
 
 	mux.HandleFunc("GET /{$}", a.index)
 	mux.HandleFunc("GET /b/{slug}", a.board)
@@ -174,7 +174,7 @@ func (a *app) render(w http.ResponseWriter, r *http.Request, status int, page st
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	buf.WriteTo(w)
+	_, _ = buf.WriteTo(w) // client went away; nothing left to do
 }
 
 func (a *app) fail(w http.ResponseWriter, r *http.Request, status int, msg string) {

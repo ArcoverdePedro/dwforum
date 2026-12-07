@@ -170,7 +170,7 @@ func runHealthcheck(addr string) int {
 	if err != nil {
 		return 1
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return 1
 	}

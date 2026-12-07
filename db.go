@@ -66,7 +66,7 @@ func openDB(path string) (*sql.DB, error) {
 	// One writer at a time keeps SQLite simple and avoids SQLITE_BUSY.
 	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(schema); err != nil {
-		db.Close()
+		_ = db.Close() // already failing; the schema error is the one to report
 		return nil, err
 	}
 	return db, nil
