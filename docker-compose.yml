@@ -1,8 +1,8 @@
 # Production stack: the forum has NO network at all; Tor reaches it via a Unix socket.
-# Images come from the GitLab registry (set REGISTRY_IMAGE in .env).
+# Images are built on this server: `docker compose up -d --build`.
+# To use the images built by GitLab CI instead, see docker-compose.registry.yml.
 services:
   forum:
-    image: ${REGISTRY_IMAGE:?set REGISTRY_IMAGE in .env}/forum:latest
     build: .
     restart: unless-stopped
     network_mode: none
@@ -21,7 +21,6 @@ services:
       options: { max-size: "5m", max-file: "2" }
 
   tor:
-    image: ${REGISTRY_IMAGE:?set REGISTRY_IMAGE in .env}/tor:latest
     build: ./tor
     restart: unless-stopped
     read_only: true

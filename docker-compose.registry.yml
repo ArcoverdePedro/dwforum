@@ -1,0 +1,11 @@
+# Optional: run the images that GitLab CI builds and tests, instead of building
+# on the server. Enable it with two lines in .env:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.registry.yml
+#   REGISTRY_IMAGE=registry.gitlab.com/<namespace>/dwforum
+services:
+  forum:
+    image: ${REGISTRY_IMAGE:?set REGISTRY_IMAGE in .env}/forum:latest
+    build: !reset null
+  tor:
+    image: ${REGISTRY_IMAGE:?set REGISTRY_IMAGE in .env}/tor:latest
+    build: !reset null
