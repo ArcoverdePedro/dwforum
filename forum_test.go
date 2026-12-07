@@ -189,6 +189,11 @@ func TestSecurityHeaders(t *testing.T) {
 	if resp.Header.Get("Referrer-Policy") != "no-referrer" {
 		t.Fatal("missing Referrer-Policy")
 	}
+	for _, h := range []string{"Date", "Server", "X-Powered-By"} {
+		if _, ok := resp.Header[h]; ok {
+			t.Fatalf("response leaks header %s", h)
+		}
+	}
 }
 
 func TestLoginWrongPassword(t *testing.T) {

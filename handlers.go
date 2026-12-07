@@ -117,6 +117,9 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("Permissions-Policy", "interest-cohort=(), camera=(), microphone=(), geolocation=()")
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		// Go adds a Date header by default. Its seconds-precise server clock
+		// lets an observer match clock skew against candidate servers.
+		h["Date"] = nil
 		if !strings.HasPrefix(r.URL.Path, "/static/") {
 			h.Set("Cache-Control", "no-store")
 		}
