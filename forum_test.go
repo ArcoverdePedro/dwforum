@@ -316,3 +316,32 @@ func TestBackup(t *testing.T) {
 		t.Fatalf("backup missing data: n=%d err=%v", n, err)
 	}
 }
+
+// Unknown paths, wrong methods and the static folder get the app's own 404
+// page, never Go's default pages or a directory listing.
+func TestNoDefaultPages(t *testing.T) {
+	_, srv := newTestApp(t)
+	c := newClient(t, srv)
+	for _, p := range []string{"/nope", "/static/", "/static/nope.css", "/static/../go.mod"} {
+		if code, body := c.get(p); code != 404 || !strings.Contains(body, "Voltar ao início") {
+			t.Fatalf("GET %s: %d %q", p, code, body)
+		}
+	}
+	req, _ := http.NewRequest(http.MethodPut, srv.URL+"/b/x", nil)
+	resp, err := c.c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Fatalf("PUT: %d", resp.StatusCode)
+	}
+	resp, err = c.c.Get(srv.URL + "/static/style.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/css") {
+		t.Fatalf("style.css: %d %s", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+}

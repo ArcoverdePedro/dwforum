@@ -81,7 +81,17 @@ func newApp(db *sql.DB, cfg config) (*app, error) {
 func (a *app) routes() http.Handler {
 	mux := http.NewServeMux()
 	static, _ := fs.Sub(assets, "static")
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
+	// Only files, no directory listing, and the app's own 404 page: Go's
+	// default pages and listing would tell visitors what the server runs.
+	mux.HandleFunc("GET /static/{file}", func(w http.ResponseWriter, r *http.Request) {
+		b, err := fs.ReadFile(static, r.PathValue("file"))
+		if err != nil {
+			a.notFound(w, r)
+			return
+		}
+		http.ServeContent(w, r, r.PathValue("file"), time.Time{}, bytes.NewReader(b))
+	})
+	mux.HandleFunc("/", a.notFound)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 
 	mux.HandleFunc("GET /{$}", a.index)
@@ -169,6 +179,10 @@ func (a *app) render(w http.ResponseWriter, r *http.Request, status int, page st
 
 func (a *app) fail(w http.ResponseWriter, r *http.Request, status int, msg string) {
 	a.render(w, r, status, "error", map[string]any{"Status": status, "Message": msg})
+}
+
+func (a *app) notFound(w http.ResponseWriter, r *http.Request) {
+	a.fail(w, r, http.StatusNotFound, "Página não encontrada.")
 }
 
 func (a *app) serverError(w http.ResponseWriter, r *http.Request, err error) {
