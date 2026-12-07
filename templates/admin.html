@@ -3,7 +3,7 @@
 <h1>Admin</h1>
 
 <h2>Seções</h2>
-<table>
+<div class="scroll"><table>
   <thead><tr><th>Slug</th><th>Nome</th><th class="num">Tópicos</th><th></th></tr></thead>
   <tbody>
   {{$csrf := .CSRF}}
@@ -22,10 +22,10 @@
     </tr>
   {{end}}
   </tbody>
-</table>
+</table></div>
 
 <h3>Nova seção</h3>
-<form method="post" action="/admin/boards" class="narrow">
+<form method="post" action="/admin/boards" class="narrow card">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <label>Slug (a-z, 0-9, -) <input name="slug" required maxlength="32" pattern="[a-z0-9\-]+"></label>
   <label>Nome <input name="name" required maxlength="60"></label>
@@ -34,15 +34,15 @@
 </form>
 
 <h2>Usuários</h2>
-<table>
-  <thead><tr><th>Nome</th><th>Desde</th><th class="num">Posts</th><th>Ações</th></tr></thead>
+<div class="scroll"><table>
+  <thead><tr><th>Nome</th><th class="when hide-sm">Desde</th><th class="num">Posts</th><th>Ações</th></tr></thead>
   <tbody>
   {{range .Users}}
     <tr>
       <td>{{.Name}}{{if .IsAdmin}} <small>(admin)</small>{{else if .Banned}} <small>(banido)</small>{{end}}</td>
-      <td><small>{{date .CreatedAt}}</small></td>
+      <td class="when hide-sm"><small>{{date .CreatedAt}}</small></td>
       <td class="num">{{.Posts}}</td>
-      <td>
+      <td><div class="actions">
       {{if not .IsAdmin}}
         {{if .Banned}}
         <form method="post" action="/admin/users/{{.ID}}/unban" class="inline">
@@ -66,10 +66,10 @@
           <button class="small danger">apagar conta e posts</button>
         </form>
       {{end}}
-      </td>
+      </div></td>
     </tr>
   {{end}}
   </tbody>
-</table>
+</table></div>
 {{template "pager" .}}
 {{end}}

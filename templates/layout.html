@@ -8,11 +8,11 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<header>
+<header class="top"><div class="wrap">
   <a class="brand" href="/">{{.Site}}</a>
   <nav>
     {{if .User}}
-      <span>{{.User.Name}}</span>
+      <span class="me">{{.User.Name}}</span>
       {{if .User.IsAdmin}}<a href="/admin">admin</a>{{end}}
       <form method="post" action="/logout" class="inline">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -23,14 +23,15 @@
       {{if .RegOpen}}<a href="/register">cadastrar</a>{{end}}
     {{end}}
   </nav>
-</header>
-<main>
+</div></header>
+<main class="wrap">
 {{template "content" .}}
 </main>
+<footer class="bottom"><div class="wrap">Sem JavaScript · horários em UTC</div></footer>
 </body>
 </html>
 {{define "pager"}}{{if gt .Pages 1}}
-<p class="pager">Página:
+<p class="pager">Página
   {{$cur := .Page}}{{$base := .Base}}
   {{range $n := seq .Pages}}
     {{if eq $n $cur}}<strong>{{$n}}</strong>{{else}}<a href="{{$base}}?p={{$n}}">{{$n}}</a>{{end}}

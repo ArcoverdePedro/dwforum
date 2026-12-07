@@ -6,13 +6,13 @@
   <tbody>
   {{range .Boards}}
     <tr>
-      <td><a href="/b/{{.Slug}}"><strong>{{.Name}}</strong></a>{{if .Description}}<br><small>{{.Description}}</small>{{end}}</td>
+      <td><a class="title" href="/b/{{.Slug}}">{{.Name}}</a>{{if .Description}}<br><small>{{.Description}}</small>{{end}}</td>
       <td class="num">{{.Threads}}</td>
     </tr>
   {{end}}
   </tbody>
 </table>
 {{else}}
-<p>Nenhuma seção ainda.{{if and .User .User.IsAdmin}} Crie uma no <a href="/admin">painel admin</a>.{{end}}</p>
+<p class="empty">Nenhuma seção ainda.{{if and .User .User.IsAdmin}} Crie uma no <a href="/admin">painel admin</a>.{{end}}</p>
 {{end}}
 {{end}}

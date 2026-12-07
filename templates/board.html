@@ -2,37 +2,36 @@
 {{define "content"}}
 <p class="crumbs"><a href="/">Início</a> › {{.Board.Name}}</p>
 <h1>{{.Board.Name}}</h1>
-{{if .Board.Description}}<p>{{.Board.Description}}</p>{{end}}
+{{if .Board.Description}}<p class="lead">{{.Board.Description}}</p>{{end}}
 
 {{if .Threads}}
 <table>
-  <thead><tr><th>Tópico</th><th>Autor</th><th class="num">Respostas</th><th>Última atividade</th></tr></thead>
+  <thead><tr><th>Tópico</th><th class="num">Respostas</th><th class="when hide-sm">Última atividade</th></tr></thead>
   <tbody>
   {{range .Threads}}
     <tr>
-      <td>{{if .Locked}}🔒 {{end}}<a href="/t/{{.ID}}">{{.Title}}</a></td>
-      <td>{{.Author}}</td>
+      <td>{{if .Locked}}🔒 {{end}}<a class="title" href="/t/{{.ID}}">{{.Title}}</a><br><small>por {{.Author}}</small></td>
       <td class="num">{{.Replies}}</td>
-      <td><small>{{date .BumpedAt}}</small></td>
+      <td class="when hide-sm"><small>{{date .BumpedAt}}</small></td>
     </tr>
   {{end}}
   </tbody>
 </table>
 {{else}}
-<p>Nenhum tópico ainda.</p>
+<p class="empty">Nenhum tópico ainda. Que tal começar um?</p>
 {{end}}
 
 {{template "pager" .}}
 
 {{if .User}}
 <h2>Novo tópico</h2>
-<form method="post" action="/b/{{.Board.Slug}}">
+<form method="post" action="/b/{{.Board.Slug}}" class="card">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <label>Título <input name="title" required minlength="3" maxlength="120"></label>
   <label>Mensagem <textarea name="body" rows="8" required maxlength="20000"></textarea></label>
   <button>Publicar</button>
 </form>
 {{else}}
-<p><a href="/login">Entre</a> para criar um tópico.</p>
+<p class="note"><a href="/login">Entre</a> para criar um tópico.</p>
 {{end}}
 {{end}}
