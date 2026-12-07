@@ -8,5 +8,8 @@ HiddenServicePort 80 unix:/run/forum/forum.sock
 
 # DoS protection for the onion service.
 HiddenServiceEnableIntroDoSDefense 1
+# Proof-of-work at the introduction point (Tor >= 0.4.8): under a flood,
+# clients must solve a puzzle first. Tor Browser does this automatically.
+HiddenServicePoWDefensesEnabled 1
 HiddenServiceMaxStreams 200
 HiddenServiceMaxStreamsCloseCircuit 1
