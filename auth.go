@@ -54,6 +54,8 @@ func hashToken(t string) []byte {
 }
 
 func (a *app) setCookie(w http.ResponseWriter, name, value string, maxAge int) {
+	// #nosec G124 -- no Secure: the site is http-only .onion (Tor encrypts end to end) and
+	// has no https twin; Tor Browser's first-party isolation already makes SameSite=Lax enough.
 	http.SetCookie(w, &http.Cookie{
 		Name:     name,
 		Value:    value,

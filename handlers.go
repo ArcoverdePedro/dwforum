@@ -186,7 +186,7 @@ func (a *app) notFound(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) serverError(w http.ResponseWriter, r *http.Request, err error) {
-	log.Printf("error: %s %q: %v", r.Method, r.URL.Path, err) // %q: a path with %0A cannot forge log lines
+	log.Printf("error: %s %q: %v", r.Method, r.URL.Path, err) // #nosec G706 -- %q escapes newlines, so a path cannot forge log lines
 	http.Error(w, "erro interno", http.StatusInternalServerError)
 }
 

@@ -151,7 +151,7 @@ func listen(addr string) (net.Listener, error) {
 		return nil, err
 	}
 	// The Tor container runs as a different user and must be able to connect.
-	return ln, os.Chmod(path, 0o666)
+	return ln, os.Chmod(path, 0o666) // #nosec G302 -- socket sits in a volume shared only with the Tor container (other uid)
 }
 
 func runHealthcheck(addr string) int {
