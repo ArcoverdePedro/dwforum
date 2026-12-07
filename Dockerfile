@@ -6,7 +6,7 @@ RUN go mod download
 COPY *.go ./
 COPY templates ./templates
 COPY static ./static
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/forum . \
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -buildid=" -o /out/forum . \
  && mkdir -p /out/data /out/run/forum
 
 # Distroless: no shell, no package manager, runs as uid 65532.
