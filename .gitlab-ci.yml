@@ -1,5 +1,6 @@
 # Pipeline:
-#   test     -> gofmt, go vet, go test, govulncheck
+#   test     -> gofmt, go vet, no external URLs, go test -race,
+#               golangci-lint (gosec), govulncheck
 #   build    -> build both images and push them tagged with the commit SHA
 #   scan     -> Trivy: fail on fixable HIGH/CRITICAL vulnerabilities
 #   release  -> (default branch only) promote SHA images to :latest,
@@ -46,7 +47,18 @@ test:
   script:
     - test -z "$(gofmt -l *.go)" || { gofmt -l *.go; exit 1; }
     - go vet ./...
-    - go test ./...
+    # Pages must never load anything from outside the onion.
+    - "! grep -rnE 'https?://' templates static"
+    # -race needs cgo, which the alpine image lacks by default.
+    - apk add --no-cache gcc musl-dev
+    - CGO_ENABLED=1 go test -race ./...
+
+lint:
+  extends: .pipeline
+  stage: test
+  image: golangci/golangci-lint:v2.15.0
+  script:
+    - golangci-lint run ./...
 
 govulncheck:
   extends: .go

@@ -92,6 +92,7 @@ sudo docker run --rm -v dwforum_tor-data:/t -v dwforum_forum-data:/f -v "$PWD":/
 ```sh
 go test ./...
 FORUM_DB=./dev.db FORUM_ADDR=:8080 go run .   # http://localhost:8080
+git config core.hooksPath .githooks         # pre-commit: gofmt, URLs externas, golangci-lint, gitleaks
 ```
 
 Sem Go instalado:
