@@ -345,3 +345,12 @@ func TestNoDefaultPages(t *testing.T) {
 		t.Fatalf("style.css: %d %s", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
 }
+
+// A body over the cap is refused with 413 before anything is stored.
+func TestBodyTooLarge(t *testing.T) {
+	_, srv := newTestApp(t)
+	c := newClient(t, srv)
+	if code, _ := c.post("/register", url.Values{"name": {strings.Repeat("a", 300<<10)}}); code != 413 {
+		t.Fatalf("expected 413, got %d", code)
+	}
+}

@@ -80,6 +80,10 @@ func (a *app) withCSRF(next http.Handler) http.Handler {
 		if r.Method == http.MethodPost {
 			r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 			if err := r.ParseForm(); err != nil {
+				if _, tooBig := errors.AsType[*http.MaxBytesError](err); tooBig {
+					http.Error(w, "mensagem grande demais", http.StatusRequestEntityTooLarge)
+					return
+				}
 				http.Error(w, "requisição inválida", http.StatusBadRequest)
 				return
 			}
