@@ -436,6 +436,12 @@ func (a *app) loginForm(w http.ResponseWriter, r *http.Request) {
 func (a *app) login(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.PostForm.Get("name"))
 	pw := r.PostForm.Get("password")
+	// No account can have any other name; checking first also keeps the
+	// limiter's keys short, so huge random names cannot fill memory.
+	if !nameRe.MatchString(name) {
+		a.fail(w, r, http.StatusUnauthorized, "Nome ou senha incorretos.")
+		return
+	}
 	if !a.loginLim.allow(strings.ToLower(name)) {
 		a.fail(w, r, http.StatusTooManyRequests, "Muitas tentativas. Aguarde alguns segundos.")
 		return

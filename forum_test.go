@@ -209,6 +209,19 @@ func TestLoginWrongPassword(t *testing.T) {
 	}
 }
 
+// A name no account can have is refused before the rate limiter stores it,
+// so a flood of huge random names cannot fill memory.
+func TestLoginInvalidNameNotStored(t *testing.T) {
+	a, srv := newTestApp(t)
+	c := newClient(t, srv)
+	if code, _ := c.post("/login", url.Values{"name": {strings.Repeat("x", 300)}, "password": {"whatever123"}}); code != 401 {
+		t.Fatalf("expected 401, got %d", code)
+	}
+	if n := len(a.loginLim.last); n != 0 {
+		t.Fatalf("limiter stored %d invalid names", n)
+	}
+}
+
 // Deleting an opening post or a board must also remove other users' replies.
 // This relies on ON DELETE CASCADE, which only works with foreign_keys(1).
 func TestDeleteCascades(t *testing.T) {
