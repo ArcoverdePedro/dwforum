@@ -1,0 +1,7 @@
+{% if pages > 1 %}
+<p class="pager">Página
+  {% for n in 1..=pages %}
+    {% if n == page %}<strong>{{ n }}</strong>{% else %}<a href="{{ base }}?p={{ n }}">{{ n }}</a>{% endif %}
+  {% endfor %}
+</p>
+{% endif %}

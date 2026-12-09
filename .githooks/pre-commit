@@ -1,9 +1,11 @@
 #!/bin/sh
 # Enable once per clone: git config core.hooksPath .githooks
 set -e
-test -z "$(gofmt -l *.go)" || { echo "gofmt:"; gofmt -l *.go; exit 1; }
 if grep -rnE 'https?://' templates static; then
   echo "external URL in templates/static: pages must load nothing from outside the onion"; exit 1
 fi
-if command -v golangci-lint >/dev/null; then golangci-lint run ./...; fi
+if command -v cargo >/dev/null; then
+  cargo fmt --check
+  cargo clippy --quiet --all-targets -- -D warnings
+fi
 if command -v gitleaks >/dev/null; then gitleaks git --staged --no-banner --redact; fi

@@ -1,52 +1,53 @@
-{{define "title"}}{{.Thread.Title}} — {{.Site}}{{end}}
-{{define "content"}}
-<p class="crumbs"><a href="/">Início</a> › <a href="/b/{{.Board.Slug}}">{{.Board.Name}}</a></p>
-<h1>{{if .Thread.Locked}}🔒 {{end}}{{.Thread.Title}}</h1>
-{{$admin := and .User .User.IsAdmin}}{{$csrf := .CSRF}}
-{{if $admin}}
-<form method="post" action="/admin/threads/{{.Thread.ID}}/lock" class="inline">
-  <input type="hidden" name="csrf" value="{{$csrf}}">
-  <button class="small">{{if .Thread.Locked}}destrancar{{else}}trancar{{end}} tópico</button>
+{% extends "layout.html" %}
+{% block title %}{{ thread.title }} — {{ c.site }}{% endblock %}
+{% block content %}
+{% let admin = c.is_admin() %}
+<p class="crumbs"><a href="/">Início</a> › <a href="/b/{{ board.slug }}">{{ board.name }}</a></p>
+<h1>{% if thread.locked %}🔒 {% endif %}{{ thread.title }}</h1>
+{% if admin %}
+<form method="post" action="/admin/threads/{{ thread.id }}/lock" class="inline">
+  <input type="hidden" name="csrf" value="{{ c.csrf }}">
+  <button class="small">{% if thread.locked %}destrancar{% else %}trancar{% endif %} tópico</button>
 </form>
-{{end}}
+{% endif %}
 
-{{range .Posts}}
-<article class="post{{if .IsFirst}} op{{end}}" id="p{{.ID}}">
+{% for p in posts %}
+<article class="post{% if p.is_first %} op{% endif %}" id="p{{ p.id }}">
   <div class="meta">
-    <span class="avatar" aria-hidden="true">{{slice .Author 0 1}}</span>
-    <strong>{{.Author}}</strong>{{if .IsFirst}}<span class="tag">autor</span>{{end}}
-    <a href="#p{{.ID}}">{{date .CreatedAt}}</a>
-    {{if $admin}}
+    <span class="avatar" aria-hidden="true">{{ p.initial() }}</span>
+    <strong>{{ p.author }}</strong>{% if p.is_first %}<span class="tag">autor</span>{% endif %}
+    <a href="#p{{ p.id }}">{{ p.created() }}</a>
+    {% if admin %}
     <span class="mod">
-      <form method="post" action="/admin/posts/{{.ID}}/delete" class="inline">
-        <input type="hidden" name="csrf" value="{{$csrf}}">
-        <button class="small danger">{{if .IsFirst}}apagar tópico{{else}}apagar{{end}}</button>
+      <form method="post" action="/admin/posts/{{ p.id }}/delete" class="inline">
+        <input type="hidden" name="csrf" value="{{ c.csrf }}">
+        <button class="small danger">{% if p.is_first %}apagar tópico{% else %}apagar{% endif %}</button>
       </form>
       <form method="post" action="/admin/ban" class="inline">
-        <input type="hidden" name="csrf" value="{{$csrf}}">
-        <input type="hidden" name="name" value="{{.Author}}">
+        <input type="hidden" name="csrf" value="{{ c.csrf }}">
+        <input type="hidden" name="name" value="{{ p.author }}">
         <label class="inline"><input type="checkbox" name="purge" value="yes"> apagar posts</label>
         <button class="small danger">banir</button>
       </form>
     </span>
-    {{end}}
+    {% endif %}
   </div>
-  <div class="body">{{.Body}}</div>
+  <div class="body">{{ p.body }}</div>
 </article>
-{{end}}
+{% endfor %}
 
-{{template "pager" .}}
+{% include "pager.html" %}
 
-{{if .User}}
-  {{if or (not .Thread.Locked) $admin}}
+{% if c.user.is_some() %}
+  {% if !thread.locked || admin %}
   <h2>Responder</h2>
-  <form method="post" action="/t/{{.Thread.ID}}" class="card">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <form method="post" action="/t/{{ thread.id }}" class="card">
+    <input type="hidden" name="csrf" value="{{ c.csrf }}">
     <label>Mensagem <textarea name="body" rows="6" required maxlength="20000"></textarea></label>
     <button>Responder</button>
   </form>
-  {{else}}<p class="empty">🔒 Tópico trancado.</p>{{end}}
-{{else}}
+  {% else %}<p class="empty">🔒 Tópico trancado.</p>{% endif %}
+{% else %}
 <p class="note"><a href="/login">Entre</a> para responder.</p>
-{{end}}
-{{end}}
+{% endif %}
+{% endblock %}

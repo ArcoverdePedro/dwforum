@@ -1,8 +1,9 @@
-{{define "title"}}{{.Status}} — {{.Site}}{{end}}
-{{define "content"}}
+{% extends "layout.html" %}
+{% block title %}{{ status }} — {{ c.site }}{% endblock %}
+{% block content %}
 <div class="card center narrow">
-  <h1>{{.Status}}</h1>
-  <p>{{.Message}}</p>
+  <h1>{{ status }}</h1>
+  <p>{{ message }}</p>
   <p><a href="/">Voltar ao início</a></p>
 </div>
-{{end}}
+{% endblock %}

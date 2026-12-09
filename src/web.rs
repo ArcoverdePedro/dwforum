@@ -1,0 +1,813 @@
+//! Routes, handlers and pages.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use askama::Template;
+use axum::extract::{FromRequestParts, Path, Request, State};
+use axum::http::header::{self, HeaderName};
+use axum::http::request::Parts;
+use axum::http::{HeaderValue, StatusCode, Uri};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::{Extension, Router};
+use rusqlite::Connection;
+use tokio::sync::Semaphore;
+
+use crate::auth::{self, Csrf, Limiter, PostForm, add_cookie, set_cookie, start_session};
+use crate::db::{self, Board, Post, ThreadRow, User, UserRow};
+
+pub struct Config {
+    pub addr: String,
+    pub db_path: String,
+    pub title: String,
+    pub reg_open: bool,
+    pub post_cooldown: Duration,
+}
+
+impl Config {
+    pub fn from_env() -> Self {
+        let env = |k: &str, def: &str| {
+            std::env::var(k)
+                .ok()
+                .filter(|v| !v.is_empty())
+                .unwrap_or(def.into())
+        };
+        Self {
+            addr: env("FORUM_ADDR", ":8080"),
+            db_path: env("FORUM_DB", "/data/forum.db"),
+            title: env("FORUM_TITLE", "Fórum"),
+            reg_open: env("FORUM_REGISTRATION_OPEN", "true") == "true",
+            post_cooldown: Duration::from_secs(
+                env("FORUM_POST_COOLDOWN", "20").parse().unwrap_or(20),
+            ),
+        }
+    }
+}
+
+pub struct App {
+    conn: Mutex<Connection>,
+    pub cfg: Config,
+    dummy_hash: String,
+    pub reg_lim: Limiter,
+    pub login_lim: Limiter,
+    pub post_lim: Limiter,
+    /// Caps how many bcrypt hashes run at once, so a flood of logins with
+    /// random names cannot take every CPU and stall the whole site.
+    pw_slots: Semaphore,
+}
+
+impl App {
+    pub fn new(conn: Connection, cfg: Config) -> Self {
+        Self {
+            conn: Mutex::new(conn),
+            dummy_hash: auth::hash_password("dummy-password-for-timing"),
+            reg_lim: Limiter::new(Duration::from_secs(10)),
+            login_lim: Limiter::new(Duration::from_secs(2)),
+            post_lim: Limiter::new(cfg.post_cooldown),
+            pw_slots: Semaphore::new(2),
+            cfg,
+        }
+    }
+
+    /// The one database connection: one writer at a time keeps SQLite simple.
+    pub fn conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs a query off the async threads.
+    pub async fn db<T, F>(self: &Arc<Self>, f: F) -> Result<T, AppErr>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
+    {
+        let a = self.clone();
+        Ok(tokio::task::spawn_blocking(move || f(&a.conn())).await??)
+    }
+
+    /// Runs bcrypt off the async threads if a slot is free; None when busy.
+    async fn bcrypt<T: Send + 'static>(
+        &self,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<Option<T>, AppErr> {
+        let Ok(_slot) = self.pw_slots.try_acquire() else {
+            return Ok(None);
+        };
+        Ok(Some(tokio::task::spawn_blocking(f).await?))
+    }
+}
+
+/// Any failure that ends in a 500. The details go to the log only.
+pub struct AppErr(String);
+
+impl<E: std::fmt::Display> From<E> for AppErr {
+    fn from(e: E) -> Self {
+        AppErr(e.to_string())
+    }
+}
+
+impl IntoResponse for AppErr {
+    fn into_response(self) -> Response {
+        eprintln!("error: {:?}", self.0);
+        (StatusCode::INTERNAL_SERVER_ERROR, "erro interno").into_response()
+    }
+}
+
+type Res = Result<Response, AppErr>;
+
+/// What every page needs: site name, visitor and CSRF token.
+#[derive(Clone)]
+pub struct Ctx {
+    pub site: String,
+    pub user: Option<User>,
+    pub csrf: String,
+    pub reg_open: bool,
+}
+
+impl Ctx {
+    pub fn is_admin(&self) -> bool {
+        self.user.as_ref().is_some_and(|u| u.is_admin)
+    }
+}
+
+impl FromRequestParts<Arc<App>> for Ctx {
+    type Rejection = std::convert::Infallible;
+    async fn from_request_parts(p: &mut Parts, a: &Arc<App>) -> Result<Self, Self::Rejection> {
+        Ok(Ctx {
+            site: a.cfg.title.clone(),
+            user: p.extensions.get::<User>().cloned(),
+            csrf: p
+                .extensions
+                .get::<Csrf>()
+                .map(|c| c.0.clone())
+                .unwrap_or_default(),
+            reg_open: a.cfg.reg_open,
+        })
+    }
+}
+
+/// The {id} path segment as a positive integer; anything else is a 404.
+pub struct Id(i64);
+
+impl FromRequestParts<Arc<App>> for Id {
+    type Rejection = Response;
+    async fn from_request_parts(p: &mut Parts, a: &Arc<App>) -> Result<Self, Self::Rejection> {
+        match Path::<String>::from_request_parts(p, a)
+            .await
+            .ok()
+            .and_then(|Path(s)| s.parse().ok())
+        {
+            Some(id) if id > 0 => Ok(Id(id)),
+            _ => {
+                let Ok(c) = Ctx::from_request_parts(p, a).await;
+                Err(not_found_page(c))
+            }
+        }
+    }
+}
+
+// ---- pages ----
+
+#[derive(Template)]
+#[template(path = "index.html")]
+struct IndexPage {
+    c: Ctx,
+    boards: Vec<Board>,
+}
+
+#[derive(Template)]
+#[template(path = "board.html")]
+struct BoardPage {
+    c: Ctx,
+    board: Board,
+    threads: Vec<ThreadRow>,
+    page: i64,
+    pages: i64,
+    base: String,
+}
+
+#[derive(Template)]
+#[template(path = "thread.html")]
+struct ThreadPage {
+    c: Ctx,
+    board: Board,
+    thread: ThreadRow,
+    posts: Vec<Post>,
+    page: i64,
+    pages: i64,
+    base: String,
+}
+
+#[derive(Template)]
+#[template(path = "login.html")]
+struct LoginPage {
+    c: Ctx,
+}
+
+#[derive(Template)]
+#[template(path = "register.html")]
+struct RegisterPage {
+    c: Ctx,
+}
+
+#[derive(Template)]
+#[template(path = "admin.html")]
+struct AdminPage {
+    c: Ctx,
+    boards: Vec<Board>,
+    users: Vec<UserRow>,
+    page: i64,
+    pages: i64,
+    base: String,
+}
+
+#[derive(Template)]
+#[template(path = "error.html")]
+struct ErrorPage {
+    c: Ctx,
+    status: String,
+    message: String,
+}
+
+fn render(status: StatusCode, page: impl Template) -> Res {
+    Ok((status, Html(page.render()?)).into_response())
+}
+
+fn fail(c: Ctx, status: StatusCode, msg: impl Into<String>) -> Res {
+    render(
+        status,
+        ErrorPage {
+            c,
+            status: status.as_u16().to_string(),
+            message: msg.into(),
+        },
+    )
+}
+
+/// The same "OK" page the admin sees after an action.
+fn done(c: Ctx, msg: String) -> Res {
+    render(
+        StatusCode::OK,
+        ErrorPage {
+            c,
+            status: "OK".into(),
+            message: msg,
+        },
+    )
+}
+
+fn not_found_page(c: Ctx) -> Response {
+    fail(c, StatusCode::NOT_FOUND, "Página não encontrada.").into_response()
+}
+
+async fn not_found(c: Ctx) -> Response {
+    not_found_page(c)
+}
+
+fn redirect(to: &str) -> Res {
+    Ok(Redirect::to(to).into_response())
+}
+
+fn page_param(uri: &Uri) -> i64 {
+    form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+        .find(|(k, _)| k == "p")
+        .and_then(|(_, v)| v.parse().ok())
+        .filter(|p| *p >= 1)
+        .unwrap_or(1)
+}
+
+fn page_count(total: i64) -> i64 {
+    if total <= 0 {
+        1
+    } else {
+        (total + db::PER_PAGE - 1) / db::PER_PAGE
+    }
+}
+
+/// Trims, normalizes newlines and checks the length in characters.
+pub fn clean_text(s: &str, min: usize, max: usize) -> Option<String> {
+    let s = s.replace("\r\n", "\n").trim().to_string();
+    (min..=max).contains(&s.chars().count()).then_some(s)
+}
+
+/// 3 to 24 of A-Z a-z 0-9 _ -
+pub fn valid_name(s: &str) -> bool {
+    (3..=24).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn valid_slug(s: &str) -> bool {
+    (1..=32).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn is_unique_violation(e: &AppErr) -> bool {
+    e.0.contains("UNIQUE")
+}
+
+// ---- routes and middleware ----
+
+pub fn routes(a: Arc<App>) -> Router {
+    let admin = Router::new()
+        .route("/admin", get(admin_page))
+        .route("/admin/boards", post(admin_create_board))
+        .route("/admin/boards/{id}/delete", post(admin_delete_board))
+        .route("/admin/posts/{id}/delete", post(admin_delete_post))
+        .route("/admin/threads/{id}/lock", post(admin_toggle_lock))
+        .route("/admin/ban", post(admin_ban))
+        .route("/admin/users/{id}/unban", post(admin_unban))
+        .route("/admin/users/{id}/password", post(admin_reset_password))
+        .route("/admin/users/{id}/delete", post(admin_delete_user))
+        .route_layer(middleware::from_fn_with_state(a.clone(), require_admin));
+
+    Router::new()
+        .route("/static/{file}", get(static_file))
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/", get(index))
+        .route("/b/{slug}", get(board).post(new_thread))
+        .route("/t/{id}", get(thread).post(reply))
+        .route("/register", get(register_form).post(register))
+        .route("/login", get(login_form).post(login))
+        .route("/logout", post(logout))
+        .merge(admin)
+        // The app's own 404 everywhere: default error pages and 405s would
+        // tell visitors what the server runs.
+        .fallback(not_found)
+        .method_not_allowed_fallback(not_found)
+        .layer(middleware::from_fn_with_state(a.clone(), auth::with_user))
+        .layer(middleware::from_fn(auth::with_csrf))
+        .layer(middleware::from_fn(security_headers))
+        .with_state(a)
+}
+
+async fn security_headers(req: Request, next: Next) -> Response {
+    let cacheable = req.uri().path().starts_with("/static/");
+    let mut res = match tokio::time::timeout(Duration::from_secs(60), next.run(req)).await {
+        Ok(r) => r,
+        Err(_) => (StatusCode::REQUEST_TIMEOUT, "tempo esgotado").into_response(),
+    };
+    let h = res.headers_mut();
+    for (k, v) in [
+        // No JavaScript at all, no third-party resources, no framing.
+        (
+            "content-security-policy",
+            "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        ),
+        ("x-content-type-options", "nosniff"),
+        ("x-frame-options", "DENY"),
+        ("referrer-policy", "no-referrer"),
+        (
+            "permissions-policy",
+            "interest-cohort=(), camera=(), microphone=(), geolocation=()",
+        ),
+        ("cross-origin-opener-policy", "same-origin"),
+        ("cross-origin-resource-policy", "same-origin"),
+    ] {
+        h.insert(HeaderName::from_static(k), HeaderValue::from_static(v));
+    }
+    if !cacheable {
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    res
+}
+
+async fn require_admin(c: Ctx, req: Request, next: Next) -> Response {
+    if !c.is_admin() {
+        return not_found_page(c);
+    }
+    next.run(req).await
+}
+
+async fn static_file(c: Ctx, Path(file): Path<String>) -> Response {
+    match file.as_str() {
+        "style.css" => (
+            [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+            include_str!("../static/style.css"),
+        )
+            .into_response(),
+        _ => not_found_page(c),
+    }
+}
+
+// ---- public pages ----
+
+async fn index(State(a): State<Arc<App>>, c: Ctx) -> Res {
+    let boards = a.db(db::list_boards).await?;
+    render(StatusCode::OK, IndexPage { c, boards })
+}
+
+async fn board(State(a): State<Arc<App>>, c: Ctx, Path(slug): Path<String>, uri: Uri) -> Res {
+    let page = page_param(&uri);
+    let found = a
+        .db(move |c| {
+            let Some(b) = db::board_by_slug(c, &slug)? else {
+                return Ok(None);
+            };
+            let (threads, total) = db::list_threads(c, b.id, page)?;
+            Ok(Some((b, threads, total)))
+        })
+        .await?;
+    let Some((board, threads, total)) = found else {
+        return fail(c, StatusCode::NOT_FOUND, "Seção não encontrada.");
+    };
+    let base = format!("/b/{}", board.slug);
+    render(
+        StatusCode::OK,
+        BoardPage {
+            c,
+            board,
+            threads,
+            page,
+            pages: page_count(total),
+            base,
+        },
+    )
+}
+
+async fn thread(State(a): State<Arc<App>>, c: Ctx, Id(id): Id, uri: Uri) -> Res {
+    let page = page_param(&uri);
+    let found = a
+        .db(move |c| {
+            let Some(t) = db::thread_by_id(c, id)? else {
+                return Ok(None);
+            };
+            let Some(b) = db::board_by_id(c, t.board_id)? else {
+                return Ok(None);
+            };
+            Ok(Some((
+                t,
+                b,
+                db::count_posts(c, id)?,
+                db::list_posts(c, id, page)?,
+            )))
+        })
+        .await?;
+    let Some((thread, board, total, posts)) = found else {
+        return fail(c, StatusCode::NOT_FOUND, "Tópico não encontrado.");
+    };
+    render(
+        StatusCode::OK,
+        ThreadPage {
+            c,
+            board,
+            thread,
+            posts,
+            page,
+            pages: page_count(total),
+            base: format!("/t/{id}"),
+        },
+    )
+}
+
+// ---- posting ----
+
+/// Enforces the minimum time between posts. The limiter's mutex makes check
+/// and record one step, so parallel posts cannot slip by.
+/// shortcut: in memory, so the wait resets when the app restarts.
+fn cooldown(a: &App, c: &Ctx, u: &User) -> Option<Res> {
+    if u.is_admin || a.post_lim.allow(&u.id.to_string()) {
+        return None;
+    }
+    let secs = a.cfg.post_cooldown.as_secs();
+    Some(fail(
+        c.clone(),
+        StatusCode::TOO_MANY_REQUESTS,
+        format!("Aguarde {secs} segundos entre um post e outro."),
+    ))
+}
+
+async fn new_thread(
+    State(a): State<Arc<App>>,
+    c: Ctx,
+    Path(slug): Path<String>,
+    Extension(f): Extension<PostForm>,
+) -> Res {
+    let Some(u) = c.user.clone() else {
+        return redirect("/login");
+    };
+    let Some(b) = a.db(move |c| db::board_by_slug(c, &slug)).await? else {
+        return fail(c, StatusCode::NOT_FOUND, "Seção não encontrada.");
+    };
+    let (Some(title), Some(body)) = (
+        clean_text(f.get("title"), 3, 120),
+        clean_text(f.get("body"), 1, 20000),
+    ) else {
+        return fail(
+            c,
+            StatusCode::BAD_REQUEST,
+            "Título deve ter de 3 a 120 caracteres e a mensagem de 1 a 20000.",
+        );
+    };
+    if let Some(r) = cooldown(&a, &c, &u) {
+        return r;
+    }
+    let id = a
+        .db(move |c| db::create_thread(c, b.id, u.id, &title, &body))
+        .await?;
+    redirect(&format!("/t/{id}"))
+}
+
+async fn reply(
+    State(a): State<Arc<App>>,
+    c: Ctx,
+    Id(id): Id,
+    Extension(f): Extension<PostForm>,
+) -> Res {
+    let Some(u) = c.user.clone() else {
+        return redirect("/login");
+    };
+    let Some(t) = a.db(move |c| db::thread_by_id(c, id)).await? else {
+        return fail(c, StatusCode::NOT_FOUND, "Tópico não encontrado.");
+    };
+    if t.locked && !u.is_admin {
+        return fail(c, StatusCode::FORBIDDEN, "Este tópico está trancado.");
+    }
+    let Some(body) = clean_text(f.get("body"), 1, 20000) else {
+        return fail(
+            c,
+            StatusCode::BAD_REQUEST,
+            "A mensagem deve ter de 1 a 20000 caracteres.",
+        );
+    };
+    if let Some(r) = cooldown(&a, &c, &u) {
+        return r;
+    }
+    let (post_id, total) = a
+        .db(move |c| {
+            let p = db::create_post(c, id, u.id, &body)?;
+            Ok((p, db::count_posts(c, id)?))
+        })
+        .await?;
+    redirect(&format!("/t/{id}?p={}#p{post_id}", page_count(total)))
+}
+
+// ---- accounts ----
+
+async fn register_form(State(a): State<Arc<App>>, c: Ctx) -> Res {
+    if !a.cfg.reg_open {
+        return fail(c, StatusCode::FORBIDDEN, "Cadastros estão fechados.");
+    }
+    render(StatusCode::OK, RegisterPage { c })
+}
+
+async fn register(State(a): State<Arc<App>>, c: Ctx, Extension(f): Extension<PostForm>) -> Res {
+    if !a.cfg.reg_open {
+        return fail(c, StatusCode::FORBIDDEN, "Cadastros estão fechados.");
+    }
+    let name = f.get("name").trim().to_string();
+    let pw = f.get("password").to_string();
+    if !valid_name(&name) {
+        return fail(
+            c,
+            StatusCode::BAD_REQUEST,
+            "Nome deve ter de 3 a 24 caracteres: letras, números, _ ou -.",
+        );
+    }
+    if !(10..=72).contains(&pw.len()) {
+        return fail(
+            c,
+            StatusCode::BAD_REQUEST,
+            "Senha deve ter de 10 a 72 bytes.",
+        );
+    }
+    if pw != f.get("password2") {
+        return fail(c, StatusCode::BAD_REQUEST, "As senhas não conferem.");
+    }
+    if !a.reg_lim.allow("global") {
+        return fail(
+            c,
+            StatusCode::TOO_MANY_REQUESTS,
+            "Muitos cadastros agora. Tente de novo em alguns segundos.",
+        );
+    }
+    let Some(hash) = a.bcrypt(move || auth::hash_password(&pw)).await? else {
+        return fail(
+            c,
+            StatusCode::TOO_MANY_REQUESTS,
+            "Servidor ocupado. Tente de novo em alguns segundos.",
+        );
+    };
+    let id = match a.db(move |c| db::create_user(c, &name, &hash, false)).await {
+        Ok(id) => id,
+        Err(e) if is_unique_violation(&e) => {
+            return fail(c, StatusCode::CONFLICT, "Esse nome já está em uso.");
+        }
+        Err(e) => return Err(e),
+    };
+    let ck = start_session(&a, id).await?;
+    Ok(add_cookie(Redirect::to("/").into_response(), ck))
+}
+
+async fn login_form(c: Ctx) -> Res {
+    render(StatusCode::OK, LoginPage { c })
+}
+
+async fn login(State(a): State<Arc<App>>, c: Ctx, Extension(f): Extension<PostForm>) -> Res {
+    let bad = |c| fail(c, StatusCode::UNAUTHORIZED, "Nome ou senha incorretos.");
+    let name = f.get("name").trim().to_string();
+    let pw = f.get("password").to_string();
+    // No account can have any other name; checking first also keeps the
+    // limiter's keys short, so huge random names cannot fill memory.
+    if !valid_name(&name) {
+        return bad(c);
+    }
+    if !a.login_lim.allow(&name.to_lowercase()) {
+        return fail(
+            c,
+            StatusCode::TOO_MANY_REQUESTS,
+            "Muitas tentativas. Aguarde alguns segundos.",
+        );
+    }
+    if pw.len() > 72 {
+        return bad(c);
+    }
+    let row = a.db(move |c| db::login_row(c, &name)).await?;
+    // Verify in roughly constant time whether or not the user exists, so
+    // response timing does not reveal registered names.
+    let dummy = a.dummy_hash.clone();
+    let id = a
+        .bcrypt(move || match row {
+            Some((id, hash, banned)) => {
+                (auth::verify_password(&pw, &hash) && !banned).then_some(id)
+            }
+            None => {
+                auth::verify_password(&pw, &dummy);
+                None
+            }
+        })
+        .await?;
+    match id {
+        None => fail(
+            c,
+            StatusCode::TOO_MANY_REQUESTS,
+            "Servidor ocupado. Tente de novo em alguns segundos.",
+        ),
+        Some(None) => bad(c),
+        Some(Some(id)) => {
+            let ck = start_session(&a, id).await?;
+            Ok(add_cookie(Redirect::to("/").into_response(), ck))
+        }
+    }
+}
+
+async fn logout(State(a): State<Arc<App>>, headers: axum::http::HeaderMap) -> Res {
+    if let Some(tok) = auth::cookie(&headers, "sid") {
+        let h = auth::hash_token(&tok);
+        a.db(move |c| db::delete_session(c, &h)).await?;
+    }
+    Ok(add_cookie(
+        Redirect::to("/").into_response(),
+        set_cookie("sid", "", -1),
+    ))
+}
+
+// ---- moderation ----
+
+async fn admin_page(State(a): State<Arc<App>>, c: Ctx, uri: Uri) -> Res {
+    let page = page_param(&uri);
+    let (boards, (users, total)) = a
+        .db(move |c| Ok((db::list_boards(c)?, db::list_users(c, page)?)))
+        .await?;
+    render(
+        StatusCode::OK,
+        AdminPage {
+            c,
+            boards,
+            users,
+            page,
+            pages: page_count(total),
+            base: "/admin".into(),
+        },
+    )
+}
+
+async fn admin_create_board(
+    State(a): State<Arc<App>>,
+    c: Ctx,
+    Extension(f): Extension<PostForm>,
+) -> Res {
+    let slug = f.get("slug").trim().to_string();
+    let (true, Some(name), Some(desc)) = (
+        valid_slug(&slug),
+        clean_text(f.get("name"), 1, 60),
+        clean_text(f.get("description"), 0, 200),
+    ) else {
+        return fail(
+            c,
+            StatusCode::BAD_REQUEST,
+            "Slug: a-z, 0-9 e -, até 32. Nome até 60. Descrição até 200.",
+        );
+    };
+    match a
+        .db(move |c| db::create_board(c, &slug, &name, &desc))
+        .await
+    {
+        Ok(()) => redirect("/admin"),
+        Err(e) if is_unique_violation(&e) => fail(
+            c,
+            StatusCode::CONFLICT,
+            "Já existe uma seção com esse slug.",
+        ),
+        Err(e) => Err(e),
+    }
+}
+
+async fn admin_delete_board(
+    State(a): State<Arc<App>>,
+    c: Ctx,
+    Id(id): Id,
+    Extension(f): Extension<PostForm>,
+) -> Res {
+    if f.get("confirm") != "yes" {
+        return fail(
+            c,
+            StatusCode::BAD_REQUEST,
+            "Marque a confirmação para apagar a seção.",
+        );
+    }
+    a.db(move |c| db::delete_board(c, id)).await?;
+    redirect("/admin")
+}
+
+async fn admin_delete_post(State(a): State<Arc<App>>, c: Ctx, Id(id): Id) -> Res {
+    match a.db(move |c| db::delete_post(c, id)).await? {
+        None => fail(c, StatusCode::NOT_FOUND, "Post não encontrado."),
+        Some((_, true)) => redirect("/"),
+        Some((thread_id, false)) => redirect(&format!("/t/{thread_id}")),
+    }
+}
+
+async fn admin_toggle_lock(State(a): State<Arc<App>>, Id(id): Id) -> Res {
+    a.db(move |c| db::toggle_lock(c, id)).await?;
+    redirect(&format!("/t/{id}"))
+}
+
+async fn admin_ban(State(a): State<Arc<App>>, c: Ctx, Extension(f): Extension<PostForm>) -> Res {
+    let name = f.get("name").trim().to_string();
+    let purge = f.get("purge") == "yes";
+    let n = name.clone();
+    if !a.db(move |c| db::ban_user(c, &n, purge)).await? {
+        return fail(
+            c,
+            StatusCode::NOT_FOUND,
+            "Usuário não encontrado (ou é admin).",
+        );
+    }
+    done(c, format!("Usuário {name} banido."))
+}
+
+async fn admin_unban(State(a): State<Arc<App>>, Id(id): Id) -> Res {
+    a.db(move |c| db::unban_user(c, id)).await?;
+    redirect("/admin")
+}
+
+/// Gives the user a new random password, shown once to the admin, who
+/// passes it on. There is no e-mail to recover accounts.
+async fn admin_reset_password(State(a): State<Arc<App>>, c: Ctx, Id(id): Id) -> Res {
+    let pw = auth::rand_token()[..20].to_string();
+    let p = pw.clone();
+    let Some(hash) = a.bcrypt(move || auth::hash_password(&p)).await? else {
+        return fail(
+            c,
+            StatusCode::TOO_MANY_REQUESTS,
+            "Servidor ocupado. Tente de novo em alguns segundos.",
+        );
+    };
+    let Some(name) = a.db(move |c| db::set_password(c, id, &hash)).await? else {
+        return fail(
+            c,
+            StatusCode::NOT_FOUND,
+            "Usuário não encontrado (ou é admin).",
+        );
+    };
+    done(
+        c,
+        format!("Nova senha de {name}: {pw} (anote agora: ela não aparece de novo)"),
+    )
+}
+
+async fn admin_delete_user(
+    State(a): State<Arc<App>>,
+    c: Ctx,
+    Id(id): Id,
+    Extension(f): Extension<PostForm>,
+) -> Res {
+    if f.get("confirm") != "yes" {
+        return fail(
+            c,
+            StatusCode::BAD_REQUEST,
+            "Marque a confirmação para apagar a conta.",
+        );
+    }
+    if !a.db(move |c| db::delete_user(c, id)).await? {
+        return fail(
+            c,
+            StatusCode::NOT_FOUND,
+            "Usuário não encontrado (ou é admin).",
+        );
+    }
+    redirect("/admin")
+}

@@ -1,37 +1,38 @@
-{{define "title"}}{{.Board.Name}} — {{.Site}}{{end}}
-{{define "content"}}
-<p class="crumbs"><a href="/">Início</a> › {{.Board.Name}}</p>
-<h1>{{.Board.Name}}</h1>
-{{if .Board.Description}}<p class="lead">{{.Board.Description}}</p>{{end}}
+{% extends "layout.html" %}
+{% block title %}{{ board.name }} — {{ c.site }}{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="/">Início</a> › {{ board.name }}</p>
+<h1>{{ board.name }}</h1>
+{% if !board.description.is_empty() %}<p class="lead">{{ board.description }}</p>{% endif %}
 
-{{if .Threads}}
+{% if !threads.is_empty() %}
 <table>
   <thead><tr><th>Tópico</th><th class="num">Respostas</th><th class="when hide-sm">Última atividade</th></tr></thead>
   <tbody>
-  {{range .Threads}}
+  {% for t in threads %}
     <tr>
-      <td>{{if .Locked}}🔒 {{end}}<a class="title" href="/t/{{.ID}}">{{.Title}}</a><br><small>por {{.Author}}</small></td>
-      <td class="num">{{.Replies}}</td>
-      <td class="when hide-sm"><small>{{date .BumpedAt}}</small></td>
+      <td>{% if t.locked %}🔒 {% endif %}<a class="title" href="/t/{{ t.id }}">{{ t.title }}</a><br><small>por {{ t.author }}</small></td>
+      <td class="num">{{ t.replies }}</td>
+      <td class="when hide-sm"><small>{{ t.bumped() }}</small></td>
     </tr>
-  {{end}}
+  {% endfor %}
   </tbody>
 </table>
-{{else}}
+{% else %}
 <p class="empty">Nenhum tópico ainda. Que tal começar um?</p>
-{{end}}
+{% endif %}
 
-{{template "pager" .}}
+{% include "pager.html" %}
 
-{{if .User}}
+{% if c.user.is_some() %}
 <h2>Novo tópico</h2>
-<form method="post" action="/b/{{.Board.Slug}}" class="card">
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
+<form method="post" action="/b/{{ board.slug }}" class="card">
+  <input type="hidden" name="csrf" value="{{ c.csrf }}">
   <label>Título <input name="title" required minlength="3" maxlength="120"></label>
   <label>Mensagem <textarea name="body" rows="8" required maxlength="20000"></textarea></label>
   <button>Publicar</button>
 </form>
-{{else}}
+{% else %}
 <p class="note"><a href="/login">Entre</a> para criar um tópico.</p>
-{{end}}
-{{end}}
+{% endif %}
+{% endblock %}

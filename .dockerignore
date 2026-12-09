@@ -1,6 +1,6 @@
 *
-!go.mod
-!go.sum
-!*.go
+!Cargo.toml
+!Cargo.lock
+!src/
 !templates/
 !static/

@@ -4,37 +4,29 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>{{block "title" .}}{{.Site}}{{end}}</title>
+<title>{% block title %}{{ c.site }}{% endblock %}</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 <header class="top"><div class="wrap">
-  <a class="brand" href="/">{{.Site}}</a>
+  <a class="brand" href="/">{{ c.site }}</a>
   <nav>
-    {{if .User}}
-      <span class="me">{{.User.Name}}</span>
-      {{if .User.IsAdmin}}<a href="/admin">admin</a>{{end}}
+    {% if let Some(u) = c.user %}
+      <span class="me">{{ u.name }}</span>
+      {% if u.is_admin %}<a href="/admin">admin</a>{% endif %}
       <form method="post" action="/logout" class="inline">
-        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input type="hidden" name="csrf" value="{{ c.csrf }}">
         <button class="link">sair</button>
       </form>
-    {{else}}
+    {% else %}
       <a href="/login">entrar</a>
-      {{if .RegOpen}}<a href="/register">cadastrar</a>{{end}}
-    {{end}}
+      {% if c.reg_open %}<a href="/register">cadastrar</a>{% endif %}
+    {% endif %}
   </nav>
 </div></header>
 <main class="wrap">
-{{template "content" .}}
+{% block content %}{% endblock %}
 </main>
 <footer class="bottom"><div class="wrap">Sem JavaScript · horários em UTC</div></footer>
 </body>
 </html>
-{{define "pager"}}{{if gt .Pages 1}}
-<p class="pager">Página
-  {{$cur := .Page}}{{$base := .Base}}
-  {{range $n := seq .Pages}}
-    {{if eq $n $cur}}<strong>{{$n}}</strong>{{else}}<a href="{{$base}}?p={{$n}}">{{$n}}</a>{{end}}
-  {{end}}
-</p>
-{{end}}{{end}}

@@ -8,10 +8,6 @@
   "prHourlyLimit": 0,
   "prConcurrentLimit": 10,
   "osvVulnerabilityAlerts": true,
-  "postUpdateOptions": [
-    "gomodTidy",
-    "gomodUpdateImportPaths"
-  ],
   "platformAutomerge": true,
   "packageRules": [
     {
@@ -26,12 +22,11 @@
       "automerge": true
     },
     {
-      "description": "Keep the Go toolchain (Dockerfile + CI image + go.mod directive) in one MR",
+      "description": "Keep the Rust toolchain (Dockerfile + CI image) in one MR",
       "matchPackageNames": [
-        "golang",
-        "go"
+        "rust"
       ],
-      "groupName": "go toolchain"
+      "groupName": "rust toolchain"
     }
   ],
   "vulnerabilityAlerts": {

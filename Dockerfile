@@ -1,13 +1,16 @@
 # syntax=docker/dockerfile:1
-FROM golang:1.27-alpine AS build
+FROM rust:1.100-alpine AS build
 WORKDIR /src
-COPY go.mod go.sum ./
-RUN go mod download
-COPY *.go ./
+COPY Cargo.toml Cargo.lock ./
+# Dependencies first, in their own layer: code changes do not rebuild them.
+RUN mkdir src && echo 'fn main() {}' > src/main.rs \
+ && cargo build --release --locked && rm -rf src
+COPY src ./src
 COPY templates ./templates
 COPY static ./static
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -buildid=" -o /out/forum . \
- && mkdir -p /out/data /out/run/forum
+# On Alpine (musl) the binary is fully static, SQLite included.
+RUN touch src/main.rs && cargo build --release --locked \
+ && mkdir -p /out/data /out/run/forum && cp target/release/forum /out/forum
 
 # Distroless: no shell, no package manager, runs as uid 65532.
 FROM gcr.io/distroless/static-debian13:nonroot

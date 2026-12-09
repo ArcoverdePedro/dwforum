@@ -1,11 +1,12 @@
-{{define "title"}}Entrar — {{.Site}}{{end}}
-{{define "content"}}
+{% extends "layout.html" %}
+{% block title %}Entrar — {{ c.site }}{% endblock %}
+{% block content %}
 <form method="post" action="/login" class="narrow card center">
   <h1>Entrar</h1>
-  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="csrf" value="{{ c.csrf }}">
   <label>Nome <input name="name" required autocomplete="username"></label>
   <label>Senha <input name="password" type="password" required autocomplete="current-password"></label>
   <button>Entrar</button>
-  {{if .RegOpen}}<p class="note">Sem conta? <a href="/register">Cadastre-se</a>.</p>{{end}}
+  {% if c.reg_open %}<p class="note">Sem conta? <a href="/register">Cadastre-se</a>.</p>{% endif %}
 </form>
-{{end}}
+{% endblock %}

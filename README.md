@@ -5,7 +5,7 @@ Fórum minimalista para rodar como **serviço onion (Tor)**, feito para quase n�
 - **Zero JavaScript**: funciona no Tor Browser no nível de segurança "Safest". A CSP bloqueia qualquer script.
 - **Nenhuma requisição externa**: sem CDN, fontes ou analytics. Nenhum IP é registrado (atrás do Tor eles nem existem).
 - **O container do fórum não tem rede** (`network_mode: none`). O Tor fala com ele por um socket Unix, então mesmo um bug no app não consegue vazar o IP do servidor.
-- Binário Go único + SQLite, numa imagem distroless (sem shell), somente leitura, sem capabilities.
+- Binário Rust único e estático + SQLite, numa imagem distroless (sem shell), somente leitura, sem capabilities.
 - Contas sem e-mail, sessões com tokens com hash, CSRF em todos os formulários, bcrypt, intervalo mínimo entre posts e limite de cadastros.
 - Moderação: criar/apagar seções, apagar posts/tópicos, trancar tópicos, banir (com opção de apagar todo o conteúdo do usuário).
 
@@ -41,8 +41,8 @@ Em vez de construir no servidor, o servidor pode baixar as imagens que a CI test
 
 ```
 Renovate (pipeline agendado diário)
-   └─ abre MR de dependência (Go, imagens Docker, imagens do CI, o próprio Renovate)
-        └─ CI: testes + lint + govulncheck + build + Trivy
+   └─ abre MR de dependência (crates Rust, imagens Docker, imagens do CI, o próprio Renovate)
+        └─ CI: testes + clippy + cargo audit + build + Trivy
              └─ passou? merge automático (exceto updates "major")
                   └─ CI na main promove as imagens para :latest
                        └─ servidor: timer diário → backup + pull + restart
@@ -91,17 +91,22 @@ sudo docker run --rm -v dwforum_tor-data:/t -v dwforum_forum-data:/f -v "$PWD":/
 
 ## Desenvolvimento
 
-```sh
-go test ./...
-FORUM_DB=./dev.db FORUM_ADDR=:8080 go run .   # http://localhost:8080
-git config core.hooksPath .githooks         # pre-commit: gofmt, URLs externas, golangci-lint, gitleaks
-```
-
-Sem Go instalado:
+Com Rust instalado ([rustup](https://rustup.rs)):
 
 ```sh
-docker run --rm -v "$PWD":/src -w /src golang:1.27-alpine go test ./...
+cargo test
+FORUM_DB=./dev.db FORUM_ADDR=:8080 cargo run     # http://localhost:8080
+FORUM_DB=./dev.db cargo run -- -make-admin chefe # admin local
+git config core.hooksPath .githooks             # pre-commit: URLs externas, cargo fmt, clippy, gitleaks
 ```
+
+Sem Rust instalado:
+
+```sh
+docker run --rm -v "$PWD":/src -w /src rust:1.100-alpine cargo test
+```
+
+Um `forum.db` criado pela versão antiga em Go funciona sem migração: o esquema e as senhas (bcrypt) são os mesmos.
 
 ## Cuidados operacionais
 
