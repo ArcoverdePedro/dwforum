@@ -1,6 +1,8 @@
 #!/bin/sh
-# Backs up the database, gets fresh images and restarts what changed.
-# Run by forum-update.timer; safe to run by hand.
+# Backs up the database, rebuilds the images and restarts what changed.
+# Run by forum-update.timer; safe to run by hand. It never talks to GitLab:
+# new code and new base images arrive only with a manual `git pull` (README,
+# "Aplicar no servidor"), after their MR was tested and merged into main.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -13,11 +15,11 @@ if [ -n "$(docker compose ps -q --status running forum)" ]; then
 else
   echo "backup skipped: forum not running"
 fi
-# Registry mode (docker-compose.registry.yml): pull the newest CI images.
-docker compose pull --quiet --ignore-buildable
-# Local mode: rebuild on fresh base images. Mondays from scratch, so Alpine and
-# Tor security fixes arrive even when the base image did not change.
-# (Registry mode has nothing to build, so this does nothing there.)
+# The Dockerfiles pin their base images by digest, so --pull only fetches
+# those exact images if missing: it does not bring newer ones (Renovate does,
+# through git). What a rebuild does bring is the newest Alpine packages, Tor
+# included (`apk upgrade`, not version-pinned): Mondays from scratch, so those
+# security fixes arrive within a week.
 if [ "$(date +%u)" = 1 ]; then
   docker compose build --quiet --pull --no-cache
 else
