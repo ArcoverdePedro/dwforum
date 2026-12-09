@@ -232,12 +232,12 @@ pub fn login_row(c: &Connection, name: &str) -> Result<Option<(i64, String, bool
     .optional()
 }
 
-pub fn user_exists(c: &Connection, name: &str) -> Result<bool> {
-    c.query_row(
-        "SELECT EXISTS (SELECT 1 FROM users WHERE name = ?)",
-        [name],
-        |r| r.get(0),
-    )
+/// Whether the account is an admin, or None if no account has that name.
+pub fn admin_flag(c: &Connection, name: &str) -> Result<Option<bool>> {
+    c.query_row("SELECT is_admin FROM users WHERE name = ?", [name], |r| {
+        r.get(0)
+    })
+    .optional()
 }
 
 pub fn create_user(c: &Connection, name: &str, hash: &str, is_admin: bool) -> Result<i64> {
@@ -354,8 +354,11 @@ pub fn thread_by_id(c: &Connection, id: i64) -> Result<Option<ThreadRow>> {
     .optional()
 }
 
-pub fn toggle_lock(c: &Connection, id: i64) -> Result<()> {
-    c.execute("UPDATE threads SET locked = 1 - locked WHERE id = ?", [id])?;
+pub fn set_locked(c: &Connection, id: i64, locked: bool) -> Result<()> {
+    c.execute(
+        "UPDATE threads SET locked = ? WHERE id = ?",
+        params![locked, id],
+    )?;
     Ok(())
 }
 

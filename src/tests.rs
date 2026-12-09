@@ -9,7 +9,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, header};
 use tower::ServiceExt;
 
-use crate::auth::Limiter;
+use crate::auth::{Circuit, Limiter};
 use crate::db;
 use crate::web::{App, Config, routes};
 
@@ -44,6 +44,7 @@ impl T {
         Client {
             r: self.r.clone(),
             jar: HashMap::new(),
+            circuit: None,
         }
     }
     fn exec(&self, sql: &str) {
@@ -59,13 +60,18 @@ impl T {
 struct Client {
     r: Router,
     jar: HashMap<String, String>,
+    /// The Tor circuit the requests come in on, as serve() would tag them.
+    circuit: Option<String>,
 }
 
 impl Client {
     async fn send(&mut self, method: Method, path: &str, form: Option<String>) -> (u16, String) {
         let (mut method, mut path, mut form) = (method, path.to_string(), form);
         loop {
-            let mut req = Request::builder().method(method.clone()).uri(&path);
+            let mut req = Request::builder()
+                .method(method.clone())
+                .uri(&path)
+                .extension(Circuit(self.circuit.clone()));
             if !self.jar.is_empty() {
                 let c: Vec<_> = self.jar.iter().map(|(k, v)| format!("{k}={v}")).collect();
                 req = req.header(header::COOKIE, c.join("; "));
@@ -155,7 +161,9 @@ impl Client {
 
 fn no_limits(a: &mut App) {
     a.reg_lim = Limiter::new(Duration::ZERO);
+    a.reg_all_lim = Limiter::new(Duration::ZERO);
     a.login_lim = Limiter::new(Duration::ZERO);
+    a.login_name_lim = Limiter::new(Duration::ZERO);
 }
 
 #[tokio::test]
@@ -221,7 +229,9 @@ async fn forum_flow() {
     );
 
     // Admin locks the thread; user can no longer reply.
-    admin.post("/admin/threads/1/lock", &[]).await;
+    admin
+        .post("/admin/threads/1/lock", &[("locked", "1")])
+        .await;
     assert_eq!(
         user.post("/t/1", &[("body", "depois de trancar")]).await.0,
         403
@@ -549,8 +559,9 @@ async fn make_admin() {
 #[tokio::test]
 async fn superuser_from_env() {
     let t = test_app(no_limits);
+    use crate::Superuser::*;
     let ensure = |n, p| crate::ensure_superuser(&t.a.conn(), n, p);
-    assert_eq!(ensure(None, None), Ok(false), "nothing set");
+    assert_eq!(ensure(None, None), Ok(NotSet), "nothing set");
     assert!(ensure(Some("chefe"), None).is_err(), "only SUPERUSER");
     assert!(
         ensure(Some("x y"), Some("senha-longa-1")).is_err(),
@@ -560,11 +571,17 @@ async fn superuser_from_env() {
         ensure(Some("chefe"), Some("curta")).is_err(),
         "short password"
     );
-    assert_eq!(ensure(Some("chefe"), Some("senha-longa-1")), Ok(true));
+    assert_eq!(ensure(Some("chefe"), Some("senha-longa-1")), Ok(Created));
     assert_eq!(
         ensure(Some("CHEFE"), Some("outra-senha-2")),
-        Ok(false),
+        Ok(Exists { admin: true }),
         "existing account (any case) is ignored"
+    );
+    t.client().register("bia").await;
+    assert_eq!(
+        ensure(Some("bia"), Some("senha-longa-1")),
+        Ok(Exists { admin: false }),
+        "a member's account is neither changed nor promoted"
     );
     let (code, body) = t.client().login("chefe", "senha-longa-1").await;
     assert!(code == 200 && body.contains("/admin"), "superuser: {code}");
@@ -700,7 +717,7 @@ async fn real_server() {
     let req = format!(
         "POST /register HTTP/1.1\r\nHost: x\r\nConnection: close\r\nCookie: csrf={}\r\n\
          Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
-        "y".repeat(43),
+        "y".repeat(64),
         body.len()
     );
     s.write_all(req.as_bytes()).await.unwrap();
@@ -713,8 +730,83 @@ async fn real_server() {
         "Date header sent: {res}"
     );
 
+    // On TCP a PROXY line is not trusted: anyone could send one with a
+    // made-up circuit. It is read as (bad) HTTP.
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    s.write_all(PROXY_HEALTHZ).await.unwrap();
+    let mut res = String::new();
+    s.read_to_string(&mut res).await.unwrap();
+    assert!(
+        res.starts_with("HTTP/1.1 400"),
+        "PROXY trusted on TCP: {res}"
+    );
+
     stop.send(()).unwrap();
     server.await.unwrap();
+}
+
+const PROXY_HEALTHZ: &[u8] = b"PROXY TCP6 fc00:dead:beef:4dad::0:2a ::1 65535 42\r\n\
+    GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+
+// On the Unix socket, which only Tor reaches, the PROXY line is read and
+// taken off before the request; a broken one drops the connection.
+#[tokio::test]
+async fn proxy_line_on_unix_socket() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let t = test_app(|_| {});
+    let path = t._dir.path().join("forum.sock");
+    let ln = crate::Listener::bind(&format!("unix:{}", path.display())).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(crate::serve(ln, t.r.clone(), async {
+        let _ = stopped.await;
+    }));
+
+    for (sent, want) in [
+        (PROXY_HEALTHZ.to_vec(), "HTTP/1.1 200"),
+        // The healthcheck sends no PROXY line.
+        (
+            b"GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".to_vec(),
+            "HTTP/1.1 200",
+        ),
+        (format!("PROXY {}", "x".repeat(200)).into_bytes(), ""),
+    ] {
+        let mut s = tokio::net::UnixStream::connect(&path).await.unwrap();
+        s.write_all(&sent).await.unwrap();
+        let mut res = String::new();
+        s.read_to_string(&mut res).await.unwrap();
+        assert!(res.starts_with(want), "{want:?}: {res}");
+        if want.is_empty() {
+            assert_eq!(res, "", "bad PROXY line answered");
+        }
+    }
+
+    stop.send(()).unwrap();
+    server.await.unwrap();
+}
+
+// The circuit is the PROXY line's source address. If the parser took the
+// wrong word, every Tor visitor would share one login bucket.
+#[tokio::test]
+async fn proxy_line_parsing() {
+    async fn read(b: &[u8]) -> Result<Option<String>, std::io::ErrorKind> {
+        let mut r = b;
+        crate::read_proxy_line(&mut r).await.map_err(|e| e.kind())
+    }
+    assert_eq!(
+        read(b"PROXY TCP6 fc00:dead:beef:4dad::0:2a ::1 65535 42\r\nGET /").await,
+        Ok(Some("fc00:dead:beef:4dad::0:2a".into()))
+    );
+    assert_eq!(read(b"GET / HTTP/1.1\r\n").await, Ok(None), "no PROXY line");
+    assert_eq!(read(b"PROXY UNKNOWN\r\n").await, Ok(None));
+    let long = format!("PROXY {}\r\n", "x".repeat(200));
+    assert!(
+        read(long.as_bytes()).await.is_err(),
+        "line past 107 bytes accepted"
+    );
+    assert!(
+        read(b"PROXY TCP6 a b 1 2\n").await.is_err(),
+        "no CR accepted"
+    );
 }
 
 // Pages read through query_only connections: they cannot change data.
@@ -776,4 +868,134 @@ fn limiter_burst() {
     assert!(one.allow("u") && !one.allow("u"));
     let off = Limiter::new(Duration::ZERO);
     assert!((0..10).all(|_| off.allow("u")));
+}
+
+// Trying someone's name from one Tor circuit does not lock them out on
+// another: login limits follow the circuit, not the name.
+#[tokio::test]
+async fn login_limit_per_circuit() {
+    // A long interval, so slow hashing in a busy test run cannot refill it.
+    let t = test_app(|a| a.login_lim = Limiter::new(Duration::from_secs(60)));
+    t.client().register("alice").await;
+    let mut attacker = t.client();
+    attacker.circuit = Some("fc00:dead:beef:4dad::0:1".into());
+    assert_eq!(attacker.login("alice", "wrong-password").await.0, 401);
+    assert_eq!(
+        attacker.login("alice", "wrong-password").await.0,
+        429,
+        "same circuit not limited"
+    );
+    let mut alice = t.client();
+    alice.circuit = Some("fc00:dead:beef:4dad::0:2".into());
+    assert_eq!(
+        alice.login("alice", "correct horse battery").await.0,
+        200,
+        "alice locked out by another circuit"
+    );
+}
+
+// Sign-ups: one per circuit for a while, then a site-wide cap.
+#[tokio::test]
+async fn register_limit_per_circuit() {
+    let t = test_app(|_| {});
+    let mut a = t.client();
+    a.circuit = Some("c1".into());
+    a.register("ana").await;
+    let pw = "correct horse battery";
+    let f = [("name", "ana2"), ("password", pw), ("password2", pw)];
+    assert_eq!(a.post("/register", &f).await.0, 429, "same circuit again");
+    let mut b = t.client();
+    b.circuit = Some("c2".into());
+    b.register("bruno").await;
+}
+
+// Sending "lock" twice (a double click over a slow link) keeps it locked.
+#[tokio::test]
+async fn lock_is_not_a_toggle() {
+    let t = test_app(no_limits);
+    let mut admin = t.client();
+    admin.register("admin").await;
+    t.exec("UPDATE users SET is_admin = 1 WHERE name = 'admin'");
+    admin
+        .post("/b/geral", &[("title", "tópico"), ("body", "oi")])
+        .await;
+    let locked = || t.count("SELECT locked FROM threads WHERE id = 1");
+    for _ in 0..2 {
+        admin
+            .post("/admin/threads/1/lock", &[("locked", "1")])
+            .await;
+    }
+    assert_eq!(locked(), 1, "second click unlocked it");
+    admin
+        .post("/admin/threads/1/lock", &[("locked", "0")])
+        .await;
+    assert_eq!(locked(), 0);
+}
+
+// A session past its expiry no longer logs anyone in, and upkeep removes it.
+#[tokio::test]
+async fn session_expires() {
+    let t = test_app(no_limits);
+    let mut c = t.client();
+    c.register("rui").await;
+    assert!(c.get("/").await.1.contains("rui"), "setup");
+    t.exec("UPDATE sessions SET expires_at = 0");
+    assert!(!c.get("/").await.1.contains("rui"), "expired session works");
+    db::maintain(&t.a.conn(), db::now()).unwrap();
+    assert_eq!(t.count("SELECT COUNT(*) FROM sessions"), 0);
+}
+
+#[test]
+fn pager_window() {
+    use crate::web::page_links;
+    let show = |page, pages| -> String {
+        page_links(page, pages)
+            .iter()
+            .map(|l| l.map_or("…".into(), |n| n.to_string()))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(show(1, 1), "1");
+    assert_eq!(show(1, 4), "1 2 3 4");
+    assert_eq!(show(1, 400), "1 2 3 … 400");
+    assert_eq!(show(200, 400), "1 … 198 199 200 201 202 … 400");
+    assert_eq!(show(400, 400), "1 … 398 399 400");
+}
+
+// Many circuits cannot guess one account's password fast: the account's
+// wrong tries in a row are capped, and a right password clears them.
+#[tokio::test]
+async fn login_limit_per_name() {
+    let t = test_app(|a| {
+        no_limits(a);
+        a.login_name_lim = Limiter::with_burst(Duration::from_secs(60), 3);
+    });
+    t.client().register("alice").await;
+    t.client().register("bob").await;
+    let on = |n: usize| {
+        let mut c = t.client();
+        c.circuit = Some(format!("fc00:dead:beef:4dad::0:{n}"));
+        c
+    };
+    for n in 0..3 {
+        assert_eq!(on(n).login("alice", "wrong-password").await.0, 401);
+    }
+    assert_eq!(
+        on(9).login("alice", "correct horse battery").await.0,
+        429,
+        "4th try from a new circuit went through"
+    );
+
+    // bob: 2 wrong, then right; the count starts over.
+    for n in 0..2 {
+        assert_eq!(on(n).login("bob", "wrong-password").await.0, 401);
+    }
+    assert_eq!(on(2).login("bob", "correct horse battery").await.0, 200);
+    for n in 0..3 {
+        assert_eq!(
+            on(n).login("bob", "wrong-password").await.0,
+            401,
+            "a right password did not clear the count"
+        );
+    }
 }

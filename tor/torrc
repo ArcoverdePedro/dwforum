@@ -5,6 +5,10 @@ SocksPort 0
 
 HiddenServiceDir /var/lib/tor/forum
 HiddenServicePort 80 unix:/run/forum/forum.sock
+# Puts a PROXY line with the circuit ID before each connection. The forum
+# rate-limits logins and sign-ups per circuit, so one visitor cannot lock
+# others out (there are no client IPs behind Tor).
+HiddenServiceExportCircuitID haproxy
 
 # DoS protection for the onion service.
 HiddenServiceEnableIntroDoSDefense 1

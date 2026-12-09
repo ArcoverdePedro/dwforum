@@ -9,8 +9,6 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
@@ -21,10 +19,11 @@ pub const SESSION_TTL: Duration = Duration::from_secs(30 * 24 * 3600);
 /// 20000 characters of up to 4 UTF-8 bytes each, URL-encoded (x3), fit.
 pub const MAX_BODY: usize = 256 << 10;
 
+/// 32 random bytes as 64 hex characters.
 pub fn rand_token() -> String {
     let mut b = [0u8; 32];
     getrandom::fill(&mut b).expect("system random source");
-    URL_SAFE_NO_PAD.encode(b)
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 pub fn hash_token(t: &str) -> Vec<u8> {
@@ -61,13 +60,21 @@ pub fn set_cookie(name: &str, value: &str, max_age: i64) -> HeaderValue {
     HeaderValue::from_str(&format!(
         "{name}={value}; Path=/{age}; HttpOnly; SameSite=Lax"
     ))
-    .expect("cookie values are base64url")
+    .expect("cookie values are hex")
 }
 
 pub fn add_cookie(mut res: Response, cookie: HeaderValue) -> Response {
     res.headers_mut().append(header::SET_COOKIE, cookie);
     res
 }
+
+/// The Tor circuit a request came in on, from the PROXY line Tor sends
+/// first (HiddenServiceExportCircuitID in torrc). A visitor keeps one
+/// circuit to the site for a while, so it stands in for the client IP that
+/// onion services do not have. None without the line: the healthcheck,
+/// tests, plain TCP.
+#[derive(Clone)]
+pub struct Circuit(pub Option<String>);
 
 /// The CSRF token of this request, for forms.
 #[derive(Clone)]
@@ -87,7 +94,7 @@ impl PostForm {
 /// (login, register). It also reads and caps the body, so handlers get the
 /// parsed form as a PostForm extension.
 pub async fn with_csrf(req: Request, next: Next) -> Response {
-    let old = cookie(req.headers(), "csrf").filter(|v| v.len() == 43);
+    let old = cookie(req.headers(), "csrf").filter(|v| v.len() == 64);
     let tok = old.clone().unwrap_or_else(rand_token);
     let (mut parts, body) = req.into_parts();
     let mut form = PostForm::default();
@@ -178,6 +185,12 @@ impl Limiter {
             burst: burst.max(1),
             full_at: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Forgets key, so its bucket is full again.
+    pub fn reset(&self, key: &str) {
+        let mut full_at = self.full_at.lock().unwrap_or_else(PoisonError::into_inner);
+        full_at.remove(key);
     }
 
     pub fn allow(&self, key: &str) -> bool {

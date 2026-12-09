@@ -18,7 +18,7 @@ use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite};
 
 const USAGE: &str = "usage: forum [-healthcheck | -make-admin NAME | -backup PATH]";
 
@@ -76,7 +76,8 @@ fn make_admin(c: &rusqlite::Connection, name: &str) -> Result<(), String> {
 fn make_admin_pw(c: &rusqlite::Connection, name: &str) -> Result<Option<String>, String> {
     if !web::valid_name(name) {
         return Err(format!(
-            "make-admin: invalid name {name:?}: use 3 to 24 of A-Z a-z 0-9 _ -"
+            "make-admin: invalid name {name:?}: {}",
+            web::NAME_RULE
         ));
     }
     let pw = auth::rand_token()[..20].to_string();
@@ -85,35 +86,46 @@ fn make_admin_pw(c: &rusqlite::Connection, name: &str) -> Result<Option<String>,
     Ok(created.then_some(pw))
 }
 
+/// What ensure_superuser did.
+#[derive(Debug, PartialEq)]
+enum Superuser {
+    NotSet,
+    Created,
+    /// An account with that name was there already and was left alone.
+    Exists {
+        admin: bool,
+    },
+}
+
 /// Creates the admin account named in SUPERUSER with the password in
 /// SUPERPASS (both set in .env), if no account has that name yet. An
 /// existing account is left alone: the password is never reset from .env.
-/// Returns whether it created the account.
 fn ensure_superuser(
     c: &rusqlite::Connection,
     name: Option<&str>,
     pw: Option<&str>,
-) -> Result<bool, String> {
+) -> Result<Superuser, String> {
     let (name, pw) = match (name, pw) {
-        (None, None) => return Ok(false),
+        (None, None) => return Ok(Superuser::NotSet),
         (Some(n), Some(p)) => (n, p),
         _ => return Err("superuser: set both SUPERUSER and SUPERPASS, or neither".into()),
     };
     if !web::valid_name(name) {
         return Err(format!(
-            "superuser: invalid SUPERUSER {name:?}: use 3 to 24 of A-Z a-z 0-9 _ -"
+            "superuser: invalid SUPERUSER {name:?}: {}",
+            web::NAME_RULE
         ));
     }
-    if !(10..=72).contains(&pw.len()) {
+    if !web::valid_password(pw) {
         return Err("superuser: SUPERPASS must be 10 to 72 bytes".into());
     }
-    let created = db::user_exists(c, name).and_then(|exists| {
-        if exists {
-            return Ok(false);
+    let r = db::admin_flag(c, name).and_then(|flag| match flag {
+        Some(admin) => Ok(Superuser::Exists { admin }),
+        None => {
+            db::create_user(c, name, &auth::hash_password(pw), true).map(|_| Superuser::Created)
         }
-        db::create_user(c, name, &auth::hash_password(pw), true).map(|_| true)
     });
-    created.map_err(|e| format!("superuser: {e}"))
+    r.map_err(|e| format!("superuser: {e}"))
 }
 
 fn serve_main(cfg: web::Config) -> ExitCode {
@@ -122,12 +134,16 @@ fn serve_main(cfg: web::Config) -> ExitCode {
     let r = db::open(&cfg.db_path)
         .map_err(|e| format!("open database: {e}"))
         .and_then(|c| ensure_superuser(&c, name.as_deref(), pw.as_deref()));
+    let name = name.unwrap_or_default();
     match r {
-        Ok(true) => eprintln!(
-            "superuser: admin account {:?} created",
-            name.unwrap_or_default()
+        Ok(Superuser::NotSet) => {}
+        Ok(Superuser::Created) => eprintln!("superuser: admin account {name:?} created"),
+        // Said out loud: otherwise a SUPERPASS that does not work is a mystery.
+        Ok(Superuser::Exists { admin }) => eprintln!(
+            "superuser: account {name:?} already exists, left unchanged (admin: {}); \
+             SUPERPASS is not used",
+            if admin { "yes" } else { "no" }
         ),
-        Ok(false) => {}
         Err(e) => {
             // Stop instead of starting without the admin the .env asks for.
             eprintln!("{e}");
@@ -224,6 +240,7 @@ const MAX_CONNS: usize = 1024;
 /// Serves HTTP/1.1 until shutdown resolves, then gives open requests up to
 /// 10 seconds to finish.
 async fn serve(ln: Listener, router: axum::Router, shutdown: impl Future<Output = ()>) {
+    let trust_proxy = matches!(ln, Listener::Unix(_));
     let graceful = GracefulShutdown::new();
     let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNS));
     let mut shutdown = std::pin::pin!(shutdown);
@@ -235,17 +252,36 @@ async fn serve(ln: Listener, router: axum::Router, shutdown: impl Future<Output 
         tokio::select! {
             (slot, r) = next => match r {
                 Ok(io) => {
-                    let conn = http1::Builder::new()
-                        .timer(TokioTimer::new())
-                        .header_read_timeout(Duration::from_secs(10))
-                        .max_buf_size(16 << 10)
-                        // The Date header's seconds-precise server clock lets an
-                        // observer match clock skew against candidate servers.
-                        .auto_date_header(false)
-                        .serve_connection(TokioIo::new(io), TowerToHyperService::new(router.clone()));
-                    let conn = graceful.watch(conn);
+                    let (router, watcher) = (router.clone(), graceful.watcher());
                     tokio::spawn(async move {
-                        let _ = conn.await;
+                        // Small buffer: past the PROXY line, reads go straight
+                        // to the socket.
+                        let mut io = tokio::io::BufReader::with_capacity(256, io);
+                        // Only Tor can reach the Unix socket. On TCP anyone could
+                        // send a PROXY line with a made-up circuit for each
+                        // connection and slip past every rate limit.
+                        let circuit = if trust_proxy {
+                            let line = read_proxy_line(&mut io);
+                            match tokio::time::timeout(Duration::from_secs(10), line).await {
+                                Ok(Ok(c)) => c,
+                                _ => return, // malformed or too slow: drop it
+                            }
+                        } else {
+                            None
+                        };
+                        let svc = tower::ServiceExt::map_request(router, move |mut req: axum::extract::Request<hyper::body::Incoming>| {
+                            req.extensions_mut().insert(auth::Circuit(circuit.clone()));
+                            req
+                        });
+                        let conn = http1::Builder::new()
+                            .timer(TokioTimer::new())
+                            .header_read_timeout(Duration::from_secs(10))
+                            .max_buf_size(16 << 10)
+                            // The Date header's seconds-precise server clock lets an
+                            // observer match clock skew against candidate servers.
+                            .auto_date_header(false)
+                            .serve_connection(TokioIo::new(io), TowerToHyperService::new(svc));
+                        let _ = watcher.watch(conn).await;
                         drop(slot);
                     });
                 }
@@ -262,6 +298,25 @@ async fn serve(ln: Listener, router: axum::Router, shutdown: impl Future<Output 
         _ = graceful.shutdown() => {}
         _ = tokio::time::sleep(Duration::from_secs(10)) => {}
     }
+}
+
+/// Reads the PROXY line Tor writes before each connection when
+/// HiddenServiceExportCircuitID is on, such as
+/// "PROXY TCP6 fc00:dead:beef:4dad::0:2a ::1 65535 42\r\n", and returns its
+/// source address, which carries the circuit ID. A connection that does not
+/// start with "PROXY " (the healthcheck) gives None. Read on the Unix socket
+/// only, which nobody but Tor can reach.
+async fn read_proxy_line(io: &mut (impl AsyncBufRead + Unpin)) -> std::io::Result<Option<String>> {
+    if !io.fill_buf().await?.starts_with(b"PROXY ") {
+        return Ok(None);
+    }
+    let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "bad PROXY line");
+    let mut line = Vec::new();
+    io.take(107).read_until(b'\n', &mut line).await?; // the protocol's maximum
+    let line = std::str::from_utf8(&line).map_err(|_| bad())?;
+    let line = line.strip_suffix("\r\n").ok_or_else(bad)?;
+    // "PROXY UNKNOWN" carries no address.
+    Ok(line.split(' ').nth(2).map(str::to_string))
 }
 
 /// Asks the local server for /healthz; exit 0 when it answers 200.

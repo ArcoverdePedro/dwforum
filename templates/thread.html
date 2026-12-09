@@ -7,6 +7,7 @@
 {% if admin %}
 <form method="post" action="/admin/threads/{{ thread.id }}/lock" class="inline">
   <input type="hidden" name="csrf" value="{{ c.csrf }}">
+  <input type="hidden" name="locked" value="{% if thread.locked %}0{% else %}1{% endif %}">
   <button class="small">{% if thread.locked %}destrancar{% else %}trancar{% endif %} tópico</button>
 </form>
 {% endif %}

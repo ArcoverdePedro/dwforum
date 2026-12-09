@@ -1,7 +1,10 @@
 {% if pages > 1 %}
 <p class="pager">Página
-  {% for n in 1..=pages %}
-    {% if n == page %}<strong>{{ n }}</strong>{% else %}<a href="{{ base }}?p={{ n }}">{{ n }}</a>{% endif %}
+  {% for link in crate::web::page_links(*page, *pages) %}
+    {% match link %}
+    {% when Some(n) %}{% if *n == page %}<strong>{{ n }}</strong>{% else %}<a href="{{ base }}?p={{ n }}">{{ n }}</a>{% endif %}
+    {% when None %}…
+    {% endmatch %}
   {% endfor %}
 </p>
 {% endif %}

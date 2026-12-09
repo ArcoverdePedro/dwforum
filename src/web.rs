@@ -15,7 +15,7 @@ use axum::{Extension, Router};
 use rusqlite::Connection;
 use tokio::sync::{Mutex, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
 
-use crate::auth::{self, Csrf, Limiter, PostForm, add_cookie, set_cookie, start_session};
+use crate::auth::{self, Circuit, Csrf, Limiter, PostForm, add_cookie, set_cookie, start_session};
 use crate::db::{self, Board, Post, ThreadRow, User, UserRow};
 
 pub struct Config {
@@ -57,8 +57,19 @@ pub struct App {
     read_slots: Arc<Semaphore>,
     pub cfg: Config,
     dummy_hash: String,
+    /// Sign-ups per Tor circuit, then for the whole site: one visitor cannot
+    /// use up the site-wide allowance alone.
     pub reg_lim: Limiter,
+    pub reg_all_lim: Limiter,
+    /// Logins per Tor circuit (per name off Tor): one visitor cannot flood
+    /// the login with tries.
     pub login_lim: Limiter,
+    /// Wrong passwords in a row per account name: 10, then one a minute; a
+    /// right password clears it. Opening circuits is cheap, so without this
+    /// an attacker with many circuits could guess one account's password as
+    /// fast as the bcrypt slots allow. A member is held up only after 10
+    /// wrong tries in a row, never by a single request.
+    pub login_name_lim: Limiter,
     pub post_lim: Limiter,
     /// Caps how many bcrypt hashes run at once, so a flood of logins with
     /// random names cannot take every CPU and stall the whole site.
@@ -84,8 +95,10 @@ impl App {
             readers,
             read_slots: Arc::new(Semaphore::new(n)),
             dummy_hash: auth::hash_password("dummy-password-for-timing"),
-            reg_lim: Limiter::new(Duration::from_secs(10)),
+            reg_lim: Limiter::new(Duration::from_secs(60)),
+            reg_all_lim: Limiter::with_burst(Duration::from_secs(10), 30),
             login_lim: Limiter::new(Duration::from_secs(2)),
+            login_name_lim: Limiter::with_burst(Duration::from_secs(60), 10),
             post_lim: Limiter::with_burst(cfg.post_cooldown, cfg.post_burst),
             pw_slots: Arc::new(Semaphore::new(2)),
             cfg,
@@ -128,14 +141,18 @@ impl App {
         Ok(tokio::task::spawn_blocking(move || f(&lease.conn)).await??)
     }
 
-    /// Runs bcrypt off the async threads if a slot is free; None when busy.
+    /// Runs bcrypt off the async threads once a slot is free; None when
+    /// none frees up within 5 seconds. Waiting a little, instead of giving
+    /// up at once, lets real logins through between a flood's requests.
     async fn bcrypt<T: Send + 'static>(
         &self,
         f: impl FnOnce() -> T + Send + 'static,
     ) -> Result<Option<T>, AppErr> {
-        let Ok(slot) = self.pw_slots.clone().try_acquire_owned() else {
+        let wait = self.pw_slots.clone().acquire_owned();
+        let Ok(slot) = tokio::time::timeout(Duration::from_secs(5), wait).await else {
             return Ok(None);
         };
+        let slot = slot?;
         // The slot lives as long as the hash runs, even if the request is gone.
         Ok(Some(
             tokio::task::spawn_blocking(move || {
@@ -172,6 +189,7 @@ pub struct Ctx {
     pub user: Option<User>,
     pub csrf: String,
     pub reg_open: bool,
+    pub circuit: Option<String>,
 }
 
 impl Ctx {
@@ -192,6 +210,7 @@ impl FromRequestParts<Arc<App>> for Ctx {
                 .map(|c| c.0.clone())
                 .unwrap_or_default(),
             reg_open: a.cfg.reg_open,
+            circuit: p.extensions.get::<Circuit>().and_then(|c| c.0.clone()),
         })
     }
 }
@@ -340,11 +359,32 @@ pub fn clean_text(s: &str, min: usize, max: usize) -> Option<String> {
     (min..=max).contains(&s.chars().count()).then_some(s)
 }
 
+/// The page numbers the pager shows: the first, the last and two on each
+/// side of the current one. None marks the pages left out between them.
+pub fn page_links(page: i64, pages: i64) -> Vec<Option<i64>> {
+    let mut out = Vec::new();
+    for n in 1..=pages {
+        if n == 1 || n == pages || (n - page).abs() <= 2 {
+            out.push(Some(n));
+        } else if out.last() != Some(&None) {
+            out.push(None);
+        }
+    }
+    out
+}
+
+pub const NAME_RULE: &str = "use 3 to 24 of A-Z a-z 0-9 _ -";
+
 /// 3 to 24 of A-Z a-z 0-9 _ -
 pub fn valid_name(s: &str) -> bool {
     (3..=24).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// 10 to 72 bytes: bcrypt ignores anything past 72.
+pub fn valid_password(s: &str) -> bool {
+    (10..=72).contains(&s.len())
 }
 
 fn valid_slug(s: &str) -> bool {
@@ -365,7 +405,7 @@ pub fn routes(a: Arc<App>) -> Router {
         .route("/admin/boards", post(admin_create_board))
         .route("/admin/boards/{id}/delete", post(admin_delete_board))
         .route("/admin/posts/{id}/delete", post(admin_delete_post))
-        .route("/admin/threads/{id}/lock", post(admin_toggle_lock))
+        .route("/admin/threads/{id}/lock", post(admin_set_lock))
         .route("/admin/ban", post(admin_ban))
         .route("/admin/users/{id}/unban", post(admin_unban))
         .route("/admin/users/{id}/password", post(admin_reset_password))
@@ -633,7 +673,7 @@ async fn register(State(a): State<Arc<App>>, c: Ctx, Extension(f): Extension<Pos
             "Nome deve ter de 3 a 24 caracteres: letras, números, _ ou -.",
         );
     }
-    if !(10..=72).contains(&pw.len()) {
+    if !valid_password(&pw) {
         return fail(
             c,
             StatusCode::BAD_REQUEST,
@@ -643,7 +683,9 @@ async fn register(State(a): State<Arc<App>>, c: Ctx, Extension(f): Extension<Pos
     if pw != f.get("password2") {
         return fail(c, StatusCode::BAD_REQUEST, "As senhas não conferem.");
     }
-    if !a.reg_lim.allow("global") {
+    // Per circuit first, so one visitor never spends the site-wide allowance.
+    let circuit = c.circuit.as_deref().unwrap_or("local");
+    if !a.reg_lim.allow(circuit) || !a.reg_all_lim.allow("all") {
         return fail(
             c,
             StatusCode::TOO_MANY_REQUESTS,
@@ -681,15 +723,26 @@ async fn login(State(a): State<Arc<App>>, c: Ctx, Extension(f): Extension<PostFo
     if !valid_name(&name) {
         return bad(c);
     }
-    if !a.login_lim.allow(&name.to_lowercase()) {
+    let name_key = name.to_lowercase();
+    let key = c.circuit.clone().unwrap_or_else(|| name_key.clone());
+    if !a.login_lim.allow(&key) {
         return fail(
             c,
             StatusCode::TOO_MANY_REQUESTS,
             "Muitas tentativas. Aguarde alguns segundos.",
         );
     }
-    if pw.len() > 72 {
-        return bad(c);
+    if !valid_password(&pw) {
+        return bad(c); // no account has such a password
+    }
+    // Taken before the hash, not after a failure: parallel guesses cannot
+    // all pass a check that has not counted the others yet.
+    if !a.login_name_lim.allow(&name_key) {
+        return fail(
+            c,
+            StatusCode::TOO_MANY_REQUESTS,
+            "Muitas senhas erradas para esta conta. Aguarde um minuto.",
+        );
     }
     let row = a.read(move |c| db::login_row(c, &name)).await?;
     // Verify in roughly constant time whether or not the user exists, so
@@ -714,6 +767,7 @@ async fn login(State(a): State<Arc<App>>, c: Ctx, Extension(f): Extension<PostFo
         ),
         Some(None) => bad(c),
         Some(Some(id)) => {
+            a.login_name_lim.reset(&name_key);
             let ck = start_session(&a, id).await?;
             Ok(add_cookie(Redirect::to("/").into_response(), ck))
         }
@@ -807,8 +861,15 @@ async fn admin_delete_post(State(a): State<Arc<App>>, c: Ctx, Id(id): Id) -> Res
     }
 }
 
-async fn admin_toggle_lock(State(a): State<Arc<App>>, Id(id): Id) -> Res {
-    a.db(move |c| db::toggle_lock(c, id)).await?;
+/// Sets the state the button asked for, not a toggle: a click sent twice
+/// over a slow Tor link leaves the thread as the admin wanted.
+async fn admin_set_lock(
+    State(a): State<Arc<App>>,
+    Id(id): Id,
+    Extension(f): Extension<PostForm>,
+) -> Res {
+    let locked = f.get("locked") == "1";
+    a.db(move |c| db::set_locked(c, id, locked)).await?;
     redirect(&format!("/t/{id}"))
 }
 
