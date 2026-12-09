@@ -19,7 +19,7 @@ sudo cp .env.example .env && sudo nano .env               # defina SUPERUSER e S
 sudo docker compose up -d --build                           # constrói e sobe (alguns minutos na 1ª vez)
 sudo docker compose logs tor | grep onion                      # seu endereço .onion
 
-# Atualização automática diária (backup + imagens novas + restart)
+# Rebuild diário (backup + pacotes novos do Alpine/Tor + restart). Não fala com o GitLab.
 sudo cp deploy/forum-update.service deploy/forum-update.timer /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now forum-update.timer
 ```
@@ -35,39 +35,122 @@ Pelo link **admin** no topo da página você:
 - vê os usuários e pode banir, desbanir, gerar uma nova senha (para quem esqueceu) ou apagar a conta com todos os posts;
 - em cada tópico, apaga posts ou o tópico inteiro, tranca o tópico e bane o autor.
 
-A atualização diária reconstrói as imagens sobre as bases mais novas (e do zero às segundas, para pegar correções do Alpine e do Tor). O código do fórum só muda quando você atualizar o repositório (`git pull`).
+O timer diário faz um backup e reconstrói as imagens; às segundas, do zero, para pegar as correções de segurança dos pacotes do Alpine e do Tor. Ele **não** traz código novo nem imagens base novas: os Dockerfiles fixam as bases por digest, então o `--pull` não muda nada. Isso tudo chega só quando você aplica uma atualização testada (veja [Aplicar no servidor](#aplicar-no-servidor)).
 
-## Opcional: imagens prontas pela CI do GitLab
+## Atualizações automáticas (CI)
 
-Em vez de construir no servidor, o servidor pode baixar as imagens que a CI testa e publica, com o Renovate atualizando dependências sozinho:
+O Renovate atualiza as dependências sozinho, mas **nada chega na `main` sem passar por você**. Ele abre MRs para a branch `dev`; a `dev` inteira é testada; e só então sai um MR `dev → main` para você revisar. Nenhum servidor fala com o GitLab: aplicar uma atualização no servidor é sempre manual.
 
 ```
-Renovate (pipeline agendado diário)
-   └─ abre MR de dependência (crates Rust, imagens Docker, imagens do CI, o próprio Renovate)
-        └─ CI: testes + clippy + cargo audit + build + Trivy
-             └─ passou? merge automático (exceto updates "major")
-                  └─ CI na main promove as imagens para :latest
-                       └─ servidor: timer diário → backup + pull + restart
-Rebuild semanal (pipeline agendado) → imagens base novas + patches do Alpine/Tor
+Renovate (pipeline agendado diário, só roda o Renovate)
+   └─ MR para a dev (semanal: crates, imagens, lockfile; na hora: alertas de segurança)
+        └─ testes completos no MR
+             └─ passou: merge automático na dev (crates minor/patch com 7+ dias)
+                ou espera você (imagens Docker, major, segurança, cargo-audit, lockfile)
+                  └─ pipeline da dev: testes completos de novo
+                       ├─ passou → abre/atualiza o MR dev → main  ← você revisa e faz o merge
+                       └─ falhou → issue "Testes da branch dev falharam" (fecha sozinha quando volta a passar)
+
+merge na main → testes → a main é mesclada de volta na dev (fast-forward depois de um MR dev → main)
+reteste semanal da dev (agendado), mesmo sem mudança: CVEs novos, pacotes novos do Alpine
 ```
 
-Atenção: assim o servidor se conecta ao GitLab todo dia, o que liga a conta do projeto ao IP do servidor nos registros do GitLab.
+Testes completos, os mesmos em todo MR, na `dev` e na `main` (`ci/tests.yml`):
 
-Configuração no GitLab (uma vez só):
+- `check`: `scripts/check.sh` (URLs externas, arquivos proibidos no git, `shellcheck`, `cargo fmt`, `clippy -D warnings`, `cargo test`); o hook de pre-commit roda o mesmo script;
+- `audit`: `cargo audit` (crates com vulnerabilidade conhecida);
+- `gitleaks`: segredos no histórico inteiro do git;
+- `lint:ci`: este CI contra o schema do GitLab;
+- `stack`: `scripts/stack-test.sh`, que constrói as duas imagens do zero, sobe a stack, confere que `forum` e `tor` ficam saudáveis, abre a página pelo socket e testa backup + restauração;
+- `trivy:forum` / `trivy:tor`: vulnerabilidades HIGH/CRITICAL corrigíveis nas imagens que o `stack` construiu (nada vai para o registry).
 
-1. **Settings → Repository**: branch padrão `main`, protegida.
-2. **Settings → Merge requests**: marque *Pipelines must succeed*. É isso que impede o Renovate de fazer merge de algo quebrado.
-3. **Settings → Access tokens**: crie um *Project access token* com role **Maintainer** e escopos `api` e `write_repository`.
-4. **Settings → CI/CD → Variables**: adicione `RENOVATE_TOKEN` com esse token (Masked + Protected).
-   Opcional: `GITHUB_COM_TOKEN` (token do GitHub sem permissões) para o Renovate trazer changelogs.
-5. **Build → Pipeline schedules**, na branch `main` (fuso UTC):
-   - `renovate`: diário (ex.: `0 3 * * *`), variável `RENOVATE=true`.
-   - `rebuild`: semanal (ex.: `0 2 * * 1`), sem variáveis.
-6. **Settings → Packages and registries → Cleanup policies**: ative a limpeza das tags antigas (mantenha `latest`).
+### O quê / Quem atualiza / Quando
 
-O CI usa `docker:dind` no build, que funciona nos runners compartilhados do GitLab.com. Em runner próprio, ele precisa de `privileged = true`.
+| O quê | Quem atualiza | Quando |
+|---|---|---|
+| Crates (`Cargo.toml`, minor/patch) | Renovate, merge automático na dev | MR semanal (segunda), versões com 7+ dias |
+| Crates transitivos (`Cargo.lock`) | Renovate (`lockFileMaintenance`), **você** faz o merge | MR semanal: o `cargo update` pode puxar versões com menos de 7 dias |
+| Imagens dos Dockerfiles (`rust`, `distroless`, `alpine`) | Renovate (tag + digest), **você** faz o merge | MR semanal "docker images" (veja abaixo) |
+| Imagens do CI (`docker`, `trivy`, `gitleaks`, `python`, `curl`, `renovate`) | Renovate (tag + digest), **você** faz o merge | no mesmo MR semanal "docker images" |
+| Toolchain Rust (Dockerfile + CI juntos) | Renovate, MR próprio "rust toolchain", **você** faz o merge | quando sai uma versão |
+| `cargo-audit` (versão + SHA256 no `ci/tests.yml`) | Renovate abre o MR; **você** calcula o hash (o comando vem no MR) | quando sai uma versão |
+| `check-jsonschema` (lint do CI) | Renovate, merge automático na dev | MR semanal, 7+ dias |
+| Updates major (qualquer um) | Renovate abre, **você** decide | quando sai |
+| Alertas de vulnerabilidade | Renovate, **você** faz o merge | na hora, sem esperar 7 dias |
+| Pacotes do Alpine, incluindo o Tor (`apk upgrade`, sem versão fixa) | ninguém fixa: vêm a cada build do zero | reteste semanal da dev (com Trivy) e rebuild de segunda no servidor |
 
-No servidor, descomente as duas linhas do registry no `.env`, faça `sudo docker login registry.gitlab.com` (Deploy token `read_registry`, se o projeto for privado) e `sudo docker compose pull && sudo docker compose up -d`.
+Por que as imagens Docker não têm merge automático: o Renovate muitas vezes não sabe a data de publicação delas. O Docker Hub recusa listar mais de 1000 tags sem login (caso de `rust`, `python`, `docker` e `renovate`), o gcr.io não informa datas, e um update só de digest não tem data. Sem data, não dá para garantir os 7 dias; por isso elas vêm num MR semanal que espera você.
+
+O `cargo-audit` é baixado já compilado e conferido por SHA256. O Renovate não sabe calcular o hash novo, e calcular no próprio CI não serviria para nada (o hash viria do mesmo download que ele deveria conferir). Por isso o MR dele não tem merge automático: o job `audit` falha até você colar o hash novo.
+
+### Configuração no GitLab (uma vez só)
+
+1. **Settings → Repository → Protected branches**: proteja `main` e `dev` (*Allowed to merge* e *Allowed to push*: Maintainers). Hoje a `main` não está protegida. Sem isso o token não chega aos jobs dessas branches, e qualquer pessoa com acesso de Developer poderia fazer push nelas.
+2. **Settings → Access tokens**: o *Project access token* do Renovate (role **Maintainer**, escopos `api` e `write_repository`) serve para tudo. Se ainda não existe, crie.
+3. **Settings → CI/CD → Variables**: a variável se chama **`AUTOMATION_TOKEN`** (se existir a antiga `RENOVATE_TOKEN`, apague-a e crie esta com o mesmo valor):
+   - *Visibility*: **Masked** (ou *Masked and hidden*);
+   - **Protect variable** marcado (só chega a `main` e `dev`);
+   - **Environment scope: `automation`**. Só os jobs `renovate`, `dev:passed`, `dev:failed` e `sincronizar-dev` declaram esse environment; os jobs de teste, que compilam código de terceiros, não recebem o token.
+4. Na mesma tela, **`GITHUB_COM_TOKEN`**: um token do GitHub sem nenhuma permissão (*fine-grained*, só repositórios públicos), Masked, Protected, environment scope `automation`. Sem ele o Renovate não consegue ver as versões do `cargo-audit` (ele pula essa dependência) e não traz changelogs.
+5. **Settings → Merge requests**:
+   - *Merge method*: **Merge commit**;
+   - *Squash commits*: "Allow" ou "Do not allow" (nunca "Require");
+   - marque **Pipelines must succeed**. É isso que impede o Renovate de fazer merge de algo quebrado na dev.
+6. **Crie a branch `dev`** a partir da `main` (*Code → Branches → New branch*) e proteja-a (passo 1). O job `sincronizar-dev` também cria a branch se ela não existir, mas ela precisa existir para ser protegida.
+7. **Build → Pipeline schedules**. Os agendamentos antigos `renovate` (`RENOVATE=true`) e `rebuild`, se existirem, devem ser **apagados**: o CI não usa mais `RENOVATE`. Crie (fuso **UTC**):
+
+   | Descrição | Branch | Cron | Variável |
+   |---|---|---|---|
+   | `renovate` | `main` | `0 3 * * *` (diário, 03:00 UTC) | `TAREFA` = `renovate` |
+   | `retestar-dev` | `dev` | `0 6 * * 4` (quinta, 06:00 UTC) | `TAREFA` = `retestar-dev` |
+
+   O Renovate roda todo dia para os alertas de segurança saírem na hora; as atualizações normais só saem no run de segunda (`schedule` no `renovate.json`, antes das 06:00 UTC).
+
+O CI usa `docker:dind` no job `stack`, que funciona nos runners compartilhados do GitLab.com. Em runner próprio, ele precisa de `privileged = true`.
+
+### Custo em minutos de CI
+
+O projeto é privado, então vale a cota do plano gratuito do GitLab.com: **400 minutos de compute por mês** nos runners compartilhados. Acompanhe em *Settings → Usage Quotas*.
+
+Estimativa por pipeline de testes completo (minutos somados de todos os jobs, que rodam em paralelo):
+
+| Job | Minutos | Por quê |
+|---|---|---|
+| `stack` | 10–13 | build release do Rust do zero com `lto = true` e `codegen-units = 1` (4,3 min medidos com 2 CPUs rápidas; o runner é mais lento), imagem do Tor, subir a stack e testar a restauração |
+| `check` | 3–7 | `clippy` + `cargo test`; mais perto de 7 quando o `Cargo.lock` muda e o cache esfria |
+| `audit`, `gitleaks`, `lint:ci` | ~2 | |
+| `trivy:forum` + `trivy:tor` | ~2 | baixa a base de vulnerabilidades |
+| **Total** | **~17–24** | a build release é mais da metade |
+
+Por mês, num mês típico:
+
+| O quê | Pipelines | Minutos |
+|---|---|---|
+| Renovate diário (só o job `renovate`) | 30 | ~60 |
+| MRs do Renovate (crates, imagens, lockfile; às vezes toolchain, major, segurança) | ~14 | ~280 |
+| Pipeline da `dev` depois de cada merge na dev | ~14 | ~280 |
+| Reteste semanal da `dev` | 4 | ~80 |
+| Merge do MR `dev → main` (pipeline da `main`; a sincronização seguinte é fast-forward sem pipeline) | ~4 | ~80 |
+| Jobs de MR/issue/sincronização | ~25 | ~10 |
+| **Total** | | **~790**, mais os seus próprios MRs |
+
+**Isso passa da cota de 400 minutos.** Com a cota estourada, os pipelines param até o mês seguinte (ou até comprar minutos). Formas de caber, da mais eficaz para a menos:
+
+- **Fazer o merge na dev de uma vez só:** os jobs de teste são `interruptible`, então um push novo na dev cancela o pipeline anterior que ainda está testando (*Settings → CI/CD → Auto-cancel redundant pipelines*, ligado por padrão). Se você mesclar os MRs semanais que esperam por você em sequência, só o último pipeline da dev roda até o fim. Corta até ~200 min.
+- **Renovate semanal em vez de diário:** corta ~50 min, mas os alertas de segurança passam a esperar até 7 dias.
+- **Comprar minutos** (pacote de 1000 minutos no GitLab.com) ou **usar um runner próprio** (não conta na cota; precisa de `privileged = true` para o dind).
+
+### Aplicar no servidor
+
+Depois de fazer o merge de um MR na `main`:
+
+```sh
+cd /opt/dwforum && sudo git pull && sudo deploy/update.sh
+```
+
+O `update.sh` faz o backup, reconstrói as imagens com as versões novas e só termina com sucesso quando os containers novos ficam saudáveis. Se a build falhar, o fórum antigo continua no ar. Se os containers novos não ficarem saudáveis, o comando falha. Para voltar à versão anterior: `sudo git checkout <commit anterior> && sudo deploy/update.sh`; depois, para voltar a seguir a `main`, use `sudo git checkout main`.
+
+O servidor nunca fala com o GitLab sozinho (isso ligaria a conta do projeto ao IP do servidor nos registros do GitLab). O `git pull` manual é a única conexão, e só quando você decide.
 
 ## Backups: a única coisa que você precisa guardar
 
@@ -100,8 +183,12 @@ Com Rust instalado ([rustup](https://rustup.rs)):
 cargo test
 FORUM_DB=./dev.db FORUM_ADDR=:8080 cargo run     # http://localhost:8080
 FORUM_DB=./dev.db cargo run -- -make-admin chefe # admin local
-git config core.hooksPath .githooks             # pre-commit: URLs externas, cargo fmt, clippy, gitleaks
+git config core.hooksPath .githooks             # pre-commit: scripts/check.sh + gitleaks
+scripts/check.sh                                # o mesmo do job `check` do CI
+scripts/stack-test.sh                           # sobe a stack inteira num projeto à parte e testa (Docker)
 ```
+
+`scripts/check.sh` faz as checagens rápidas: URLs externas, arquivos proibidos no git (`.env`, `*.db`, chaves do Tor, backups), `shellcheck`, `cargo fmt`, `clippy` e `cargo test`. `scripts/stack-test.sh` constrói as duas imagens do zero, sobe a stack com volumes próprios (não toca no fórum que estiver rodando) e confere que os containers ficam saudáveis, que a página abre pelo socket e que um backup restaurado volta ao estado certo.
 
 Sem Rust instalado:
 
