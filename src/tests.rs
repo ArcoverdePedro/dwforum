@@ -21,15 +21,15 @@ struct T {
 
 fn test_app(tweak: impl FnOnce(&mut App)) -> T {
     let dir = tempfile::tempdir().unwrap();
-    let conn = db::open(dir.path().join("forum.db").to_str().unwrap()).unwrap();
     let cfg = Config {
         addr: String::new(),
         db_path: String::new(),
         title: "Teste".into(),
         reg_open: true,
         post_cooldown: Duration::ZERO,
+        post_burst: 1,
     };
-    let mut a = App::new(conn, cfg);
+    let mut a = App::new(dir.path().join("forum.db").to_str().unwrap(), cfg).unwrap();
     tweak(&mut a);
     let a = Arc::new(a);
     T {
@@ -326,7 +326,7 @@ async fn login_invalid_name_not_stored() {
     let mut c = t.client();
     assert_eq!(c.login(&"x".repeat(300), "whatever123").await.0, 401);
     assert_eq!(
-        t.a.login_lim.last.lock().unwrap().len(),
+        t.a.login_lim.full_at.lock().unwrap().len(),
         0,
         "limiter stored an invalid name"
     );
@@ -478,8 +478,9 @@ async fn no_default_pages() {
             .unwrap()
             .starts_with("text/css")
     );
-    assert!(
-        !res.headers().contains_key("cache-control"),
+    assert_ne!(
+        res.headers()["cache-control"],
+        "no-store",
         "static files may be cached"
     );
 }
@@ -542,6 +543,33 @@ async fn make_admin() {
         crate::make_admin_pw(&t.a.conn(), "x y").is_err(),
         "invalid name accepted"
     );
+}
+
+// SUPERUSER/SUPERPASS create the admin once; an existing account is untouched.
+#[tokio::test]
+async fn superuser_from_env() {
+    let t = test_app(no_limits);
+    let ensure = |n, p| crate::ensure_superuser(&t.a.conn(), n, p);
+    assert_eq!(ensure(None, None), Ok(false), "nothing set");
+    assert!(ensure(Some("chefe"), None).is_err(), "only SUPERUSER");
+    assert!(
+        ensure(Some("x y"), Some("senha-longa-1")).is_err(),
+        "bad name"
+    );
+    assert!(
+        ensure(Some("chefe"), Some("curta")).is_err(),
+        "short password"
+    );
+    assert_eq!(ensure(Some("chefe"), Some("senha-longa-1")), Ok(true));
+    assert_eq!(
+        ensure(Some("CHEFE"), Some("outra-senha-2")),
+        Ok(false),
+        "existing account (any case) is ignored"
+    );
+    let (code, body) = t.client().login("chefe", "senha-longa-1").await;
+    assert!(code == 200 && body.contains("/admin"), "superuser: {code}");
+    let (code, _) = t.client().login("chefe", "outra-senha-2").await;
+    assert_eq!(code, 401, "password changed by a second start");
 }
 
 // Admins can unban, reset passwords and delete accounts; other admins are safe.
@@ -687,4 +715,65 @@ async fn real_server() {
 
     stop.send(()).unwrap();
     server.await.unwrap();
+}
+
+// Pages read through query_only connections: they cannot change data.
+#[tokio::test]
+async fn readers_cannot_write() {
+    let t = test_app(|_| {});
+    let r = t.a.read(|c| c.execute("DELETE FROM boards", [])).await;
+    assert!(r.is_err());
+    assert_eq!(t.count("SELECT COUNT(*) FROM boards"), 1);
+}
+
+// Pages keep loading while the writer is busy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reads_do_not_wait_for_writer() {
+    let t = test_app(|_| {});
+    let _busy = t.a.conn(); // holds the writer until the test ends
+    let res = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut c = t.client();
+        c.get("/").await
+    })
+    .await;
+    assert_eq!(res.expect("page waited for the writer").0, 200);
+}
+
+// The stylesheet URL changes with its content, so it can be cached for good.
+#[tokio::test]
+async fn stylesheet_cached() {
+    let t = test_app(|_| {});
+    let mut c = t.client();
+    let (_, page) = c.get("/").await;
+    let href = format!("/static/style.css?v={}", crate::web::CSS_VERSION);
+    assert!(page.contains(&href), "{page}");
+    let res =
+        t.r.clone()
+            .oneshot(Request::get(href).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(
+        res.headers()["cache-control"],
+        "public, max-age=31536000, immutable"
+    );
+}
+
+// A few posts in a row go through; past the burst the user waits for one
+// interval, and the wait shown is the real one.
+#[test]
+fn limiter_burst() {
+    let l = Limiter::with_burst(Duration::from_secs(15), 3);
+    assert!((0..3).all(|_| l.allow("u")), "burst refused");
+    let wait = l.take("u").unwrap_err();
+    assert!(
+        wait > Duration::from_secs(14) && wait <= Duration::from_secs(15),
+        "{wait:?}"
+    );
+    assert!(l.allow("v"), "keys share a bucket");
+    // burst 1 is the old "once per interval".
+    let one = Limiter::new(Duration::from_secs(60));
+    assert!(one.allow("u") && !one.allow("u"));
+    let off = Limiter::new(Duration::ZERO);
+    assert!((0..10).all(|_| off.allow("u")));
 }

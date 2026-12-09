@@ -135,7 +135,7 @@ pub async fn with_csrf(req: Request, next: Next) -> Response {
 pub async fn with_user(State(a): State<Arc<App>>, mut req: Request, next: Next) -> Response {
     if let Some(tok) = cookie(req.headers(), "sid") {
         let h = hash_token(&tok);
-        match a.db(move |c| db::session_user(c, &h, db::now())).await {
+        match a.read(move |c| db::session_user(c, &h, db::now())).await {
             Ok(Some(u)) => {
                 req.extensions_mut().insert(u);
             }
@@ -156,34 +156,53 @@ pub async fn start_session(a: &Arc<App>, user_id: i64) -> Result<HeaderValue, cr
     Ok(set_cookie("sid", &tok, SESSION_TTL.as_secs() as i64))
 }
 
-/// Allows one event per key per interval. In memory on purpose: behind Tor
-/// there are no client IPs, so limits are per account or global.
+/// Rate limit per key: up to `burst` events at once, then one more per
+/// `every` (GCRA, a token bucket that stores one instant per key). With
+/// burst 1 it is a plain "once per interval". In memory on purpose: behind
+/// Tor there are no client IPs, so limits are per account or global.
 pub struct Limiter {
     every: Duration,
-    pub(crate) last: Mutex<HashMap<String, Instant>>,
+    burst: u32,
+    /// When each key's bucket is full again.
+    pub(crate) full_at: Mutex<HashMap<String, Instant>>,
 }
 
 impl Limiter {
     pub fn new(every: Duration) -> Self {
+        Self::with_burst(every, 1)
+    }
+
+    pub fn with_burst(every: Duration, burst: u32) -> Self {
         Self {
             every,
-            last: Mutex::new(HashMap::new()),
+            burst: burst.max(1),
+            full_at: Mutex::new(HashMap::new()),
         }
     }
 
     pub fn allow(&self, key: &str) -> bool {
-        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        let t = Instant::now();
-        if last.len() > 10_000 {
-            last.retain(|_, v| t.duration_since(*v) <= self.every);
+        self.take(key).is_ok()
+    }
+
+    /// Takes one event for key, or returns how long until the next is allowed.
+    /// The mutex makes check and record one step, so parallel calls cannot
+    /// slip by.
+    pub fn take(&self, key: &str) -> Result<(), Duration> {
+        let mut full_at = self.full_at.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        if full_at.len() > 10_000 {
+            full_at.retain(|_, t| *t > now); // full buckets need no entry
         }
-        if last
+        let full = full_at
             .get(key)
-            .is_some_and(|prev| t.duration_since(*prev) < self.every)
-        {
-            return false;
+            .copied()
+            .filter(|t| *t > now)
+            .unwrap_or(now);
+        let slack = self.every * (self.burst - 1);
+        if full > now + slack {
+            return Err(full - now - slack);
         }
-        last.insert(key.to_string(), t);
-        true
+        full_at.insert(key.to_string(), full + self.every);
+        Ok(())
     }
 }

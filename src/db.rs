@@ -53,6 +53,7 @@ pub fn open(path: &str) -> Result<Connection> {
     c.pragma_update(None, "journal_mode", "WAL")?;
     c.pragma_update(None, "synchronous", "NORMAL")?;
     c.busy_timeout(Duration::from_secs(5))?;
+    c.pragma_update(None, "temp_store", "MEMORY")?;
     c.execute_batch(SCHEMA)?;
     // A brand-new database starts with one section, so the forum works at once.
     // user_version marks it as set up: deleting that section later sticks.
@@ -62,6 +63,23 @@ pub fn open(path: &str) -> Result<Connection> {
          PRAGMA user_version = 1;",
     )?;
     Ok(c)
+}
+
+/// A connection that can only read: a bug or injection on a page can never
+/// change data through it. Open after open(), which sets up the database.
+pub fn open_reader(path: &str) -> Result<Connection> {
+    let c = Connection::open(path)?;
+    c.busy_timeout(Duration::from_secs(5))?;
+    c.pragma_update(None, "temp_store", "MEMORY")?;
+    c.pragma_update(None, "query_only", "ON")?;
+    Ok(c)
+}
+
+/// Hourly upkeep: drops expired sessions and lets SQLite refresh the
+/// statistics its query planner uses.
+pub fn maintain(c: &Connection, now: i64) -> Result<()> {
+    delete_expired_sessions(c, now)?;
+    c.execute_batch("PRAGMA optimize;")
 }
 
 pub fn now() -> i64 {
@@ -192,7 +210,7 @@ pub fn delete_session(c: &Connection, token_hash: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub fn delete_expired_sessions(c: &Connection, now: i64) -> Result<()> {
+fn delete_expired_sessions(c: &Connection, now: i64) -> Result<()> {
     c.execute("DELETE FROM sessions WHERE expires_at <= ?", [now])?;
     Ok(())
 }
@@ -212,6 +230,14 @@ pub fn login_row(c: &Connection, name: &str) -> Result<Option<(i64, String, bool
         },
     )
     .optional()
+}
+
+pub fn user_exists(c: &Connection, name: &str) -> Result<bool> {
+    c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM users WHERE name = ?)",
+        [name],
+        |r| r.get(0),
+    )
 }
 
 pub fn create_user(c: &Connection, name: &str, hash: &str, is_admin: bool) -> Result<i64> {

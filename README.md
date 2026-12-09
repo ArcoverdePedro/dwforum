@@ -15,18 +15,20 @@ Requisitos: Linux com Docker e o plugin Compose. Em Debian/Ubuntu, ative também
 
 ```sh
 sudo git clone <url-deste-repo> /opt/dwforum && cd /opt/dwforum
-sudo cp .env.example .env                                   # opcional: mude FORUM_TITLE
+sudo cp .env.example .env && sudo nano .env               # defina SUPERUSER e SUPERPASS (admin)
 sudo docker compose up -d --build                           # constrói e sobe (alguns minutos na 1ª vez)
-sudo docker compose exec forum /forum -make-admin SEU_NOME  # cria o admin e mostra a senha
-sudo docker compose exec tor cat /var/lib/tor/forum/hostname   # seu endereço .onion (1-2 min)
+sudo docker compose logs tor | grep onion                      # seu endereço .onion
 
 # Atualização automática diária (backup + imagens novas + restart)
 sudo cp deploy/forum-update.service deploy/forum-update.timer /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now forum-update.timer
 ```
 
-Pronto: o fórum já vem com a seção **Geral**. Guarde a senha que o `-make-admin` mostrou (ela não aparece de novo).
-Se você já tem conta no site, o mesmo comando só a promove a admin.
+O endereço `.onion` é criado sozinho na primeira subida e aparece em destaque no log do Tor (`Forum online em: http://….onion`). Com `docker compose up --build` (sem `-d`) ele aparece direto no terminal. A chave fica no volume `tor-data`, então o endereço é o mesmo nas próximas subidas.
+
+Pronto: o fórum já vem com a seção **Geral** e com o admin definido em `SUPERUSER`/`SUPERPASS`, criado na primeira subida. Se essa conta já existir, ela fica como está (a senha não é trocada pelo `.env`).
+
+Sem `SUPERUSER`, crie o admin à mão: `sudo docker compose exec forum /forum -make-admin SEU_NOME` (mostra uma senha aleatória uma vez; se a conta já existe, só a promove a admin).
 
 Pelo link **admin** no topo da página você:
 - cria e apaga seções;
@@ -87,7 +89,8 @@ sudo docker run --rm -v dwforum_tor-data:/t -v dwforum_forum-data:/f -v "$PWD":/
 |---|---|---|
 | `FORUM_TITLE` | `Fórum` | nome exibido |
 | `FORUM_REGISTRATION_OPEN` | `true` | `false` fecha novos cadastros |
-| `FORUM_POST_COOLDOWN` | `20` | segundos entre posts por usuário (admins não têm limite) |
+| `FORUM_POST_BURST` | `5` | posts seguidos permitidos por usuário antes do limite (admins não têm limite) |
+| `FORUM_POST_COOLDOWN` | `15` | depois da rajada, segundos para liberar cada novo post |
 
 ## Desenvolvimento
 
@@ -113,4 +116,4 @@ Um `forum.db` criado pela versão antiga em Go funciona sem migração: o esquem
 - Não rode outros serviços públicos (site normal, SSH com banner identificável etc.) no mesmo servidor sem pensar em correlação.
 - O fórum mostra horários em UTC e não registra IPs nem user agents. Os logs do Docker guardam só erros do app e mensagens do Tor (rotacionados, máx. 10 MB).
 - Se uma atualização deixar o fórum fora do ar, o timer falha: veja com `systemctl --failed` e `journalctl -u forum-update`.
-- Se aparecer spam, feche os cadastros (`FORUM_REGISTRATION_OPEN=false`) ou aumente `FORUM_POST_COOLDOWN`, e use "banir + apagar posts".
+- Se aparecer spam, feche os cadastros (`FORUM_REGISTRATION_OPEN=false`) ou aumente `FORUM_POST_COOLDOWN` / diminua `FORUM_POST_BURST`, e use "banir + apagar posts".

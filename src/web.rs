@@ -1,6 +1,6 @@
 //! Routes, handlers and pages.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use askama::Template;
@@ -13,7 +13,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
 use rusqlite::Connection;
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
 
 use crate::auth::{self, Csrf, Limiter, PostForm, add_cookie, set_cookie, start_session};
 use crate::db::{self, Board, Post, ThreadRow, User, UserRow};
@@ -24,6 +24,7 @@ pub struct Config {
     pub title: String,
     pub reg_open: bool,
     pub post_cooldown: Duration,
+    pub post_burst: u32,
 }
 
 impl Config {
@@ -40,14 +41,20 @@ impl Config {
             title: env("FORUM_TITLE", "Fórum"),
             reg_open: env("FORUM_REGISTRATION_OPEN", "true") == "true",
             post_cooldown: Duration::from_secs(
-                env("FORUM_POST_COOLDOWN", "20").parse().unwrap_or(20),
+                env("FORUM_POST_COOLDOWN", "15").parse().unwrap_or(15),
             ),
+            post_burst: env("FORUM_POST_BURST", "5").parse().unwrap_or(5),
         }
     }
 }
 
 pub struct App {
-    conn: Mutex<Connection>,
+    /// SQLite allows one writer at a time: one connection does every write.
+    writer: Arc<Mutex<Connection>>,
+    /// WAL lets reads run in parallel with each other and with the writer,
+    /// so pages are served from a small pool of read-only connections.
+    readers: Vec<Arc<Mutex<Connection>>>,
+    read_slots: Arc<Semaphore>,
     pub cfg: Config,
     dummy_hash: String,
     pub reg_lim: Limiter,
@@ -55,35 +62,70 @@ pub struct App {
     pub post_lim: Limiter,
     /// Caps how many bcrypt hashes run at once, so a flood of logins with
     /// random names cannot take every CPU and stall the whole site.
-    pw_slots: Semaphore,
+    pw_slots: Arc<Semaphore>,
+}
+
+/// A borrowed reader. Fields drop in order: the connection is free again
+/// before the slot that lets the next request look for one.
+struct Lease {
+    conn: OwnedMutexGuard<Connection>,
+    _slot: OwnedSemaphorePermit,
 }
 
 impl App {
-    pub fn new(conn: Connection, cfg: Config) -> Self {
-        Self {
-            conn: Mutex::new(conn),
+    pub fn new(db_path: &str, cfg: Config) -> rusqlite::Result<Self> {
+        let writer = db::open(db_path)?; // first: it creates the schema
+        let n = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 8));
+        let readers = (0..n)
+            .map(|_| db::open_reader(db_path).map(|c| Arc::new(Mutex::new(c))))
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Self {
+            writer: Arc::new(Mutex::new(writer)),
+            readers,
+            read_slots: Arc::new(Semaphore::new(n)),
             dummy_hash: auth::hash_password("dummy-password-for-timing"),
             reg_lim: Limiter::new(Duration::from_secs(10)),
             login_lim: Limiter::new(Duration::from_secs(2)),
-            post_lim: Limiter::new(cfg.post_cooldown),
-            pw_slots: Semaphore::new(2),
+            post_lim: Limiter::with_burst(cfg.post_cooldown, cfg.post_burst),
+            pw_slots: Arc::new(Semaphore::new(2)),
             cfg,
-        }
+        })
     }
 
-    /// The one database connection: one writer at a time keeps SQLite simple.
-    pub fn conn(&self) -> MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    /// The writer, for tests and tools that run outside a request.
+    #[cfg(test)]
+    pub fn conn(&self) -> tokio::sync::MutexGuard<'_, Connection> {
+        self.writer.try_lock().expect("writer idle")
     }
 
-    /// Runs a query off the async threads.
-    pub async fn db<T, F>(self: &Arc<Self>, f: F) -> Result<T, AppErr>
+    /// Runs a write off the async threads. Waiting for the writer is async,
+    /// so a burst of posts queues without holding a thread each.
+    pub async fn db<T, F>(&self, f: F) -> Result<T, AppErr>
     where
         T: Send + 'static,
         F: FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
     {
-        let a = self.clone();
-        Ok(tokio::task::spawn_blocking(move || f(&a.conn())).await??)
+        // Moved into the task: a request that times out cannot free the
+        // writer while its query is still running.
+        let c = self.writer.clone().lock_owned().await;
+        Ok(tokio::task::spawn_blocking(move || f(&c)).await??)
+    }
+
+    /// Runs a read-only query on a free reader.
+    pub async fn read<T, F>(&self, f: F) -> Result<T, AppErr>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static,
+    {
+        let slot = self.read_slots.clone().acquire_owned().await?;
+        // One slot per reader, so holding a slot means one is unlocked.
+        let conn = self
+            .readers
+            .iter()
+            .find_map(|m| m.clone().try_lock_owned().ok())
+            .expect("a free reader for every slot");
+        let lease = Lease { conn, _slot: slot };
+        Ok(tokio::task::spawn_blocking(move || f(&lease.conn)).await??)
     }
 
     /// Runs bcrypt off the async threads if a slot is free; None when busy.
@@ -91,15 +133,22 @@ impl App {
         &self,
         f: impl FnOnce() -> T + Send + 'static,
     ) -> Result<Option<T>, AppErr> {
-        let Ok(_slot) = self.pw_slots.try_acquire() else {
+        let Ok(slot) = self.pw_slots.clone().try_acquire_owned() else {
             return Ok(None);
         };
-        Ok(Some(tokio::task::spawn_blocking(f).await?))
+        // The slot lives as long as the hash runs, even if the request is gone.
+        Ok(Some(
+            tokio::task::spawn_blocking(move || {
+                let _slot = slot;
+                f()
+            })
+            .await?,
+        ))
     }
 }
 
 /// Any failure that ends in a 500. The details go to the log only.
-pub struct AppErr(String);
+pub struct AppErr(pub(crate) String);
 
 impl<E: std::fmt::Display> From<E> for AppErr {
     fn from(e: E) -> Self {
@@ -381,11 +430,28 @@ async fn require_admin(c: Ctx, req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
+const CSS: &str = include_str!("../static/style.css");
+
+/// Changes whenever style.css does (FNV-1a), so pages link to
+/// /static/style.css?v=<it> and browsers may keep the file for good: over
+/// Tor every saved round trip is a noticeably faster page.
+pub const CSS_VERSION: u64 = {
+    let (b, mut h, mut i) = (CSS.as_bytes(), 0xcbf2_9ce4_8422_2325_u64, 0);
+    while i < b.len() {
+        h = (h ^ b[i] as u64).wrapping_mul(0x0100_0000_01b3);
+        i += 1;
+    }
+    h
+};
+
 async fn static_file(c: Ctx, Path(file): Path<String>) -> Response {
     match file.as_str() {
         "style.css" => (
-            [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-            include_str!("../static/style.css"),
+            [
+                (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            ],
+            CSS,
         )
             .into_response(),
         _ => not_found_page(c),
@@ -395,14 +461,14 @@ async fn static_file(c: Ctx, Path(file): Path<String>) -> Response {
 // ---- public pages ----
 
 async fn index(State(a): State<Arc<App>>, c: Ctx) -> Res {
-    let boards = a.db(db::list_boards).await?;
+    let boards = a.read(db::list_boards).await?;
     render(StatusCode::OK, IndexPage { c, boards })
 }
 
 async fn board(State(a): State<Arc<App>>, c: Ctx, Path(slug): Path<String>, uri: Uri) -> Res {
     let page = page_param(&uri);
     let found = a
-        .db(move |c| {
+        .read(move |c| {
             let Some(b) = db::board_by_slug(c, &slug)? else {
                 return Ok(None);
             };
@@ -430,7 +496,7 @@ async fn board(State(a): State<Arc<App>>, c: Ctx, Path(slug): Path<String>, uri:
 async fn thread(State(a): State<Arc<App>>, c: Ctx, Id(id): Id, uri: Uri) -> Res {
     let page = page_param(&uri);
     let found = a
-        .db(move |c| {
+        .read(move |c| {
             let Some(t) = db::thread_by_id(c, id)? else {
                 return Ok(None);
             };
@@ -464,18 +530,19 @@ async fn thread(State(a): State<Arc<App>>, c: Ctx, Id(id): Id, uri: Uri) -> Res 
 
 // ---- posting ----
 
-/// Enforces the minimum time between posts. The limiter's mutex makes check
-/// and record one step, so parallel posts cannot slip by.
-/// shortcut: in memory, so the wait resets when the app restarts.
+/// Limits how fast one account posts: a few posts in a row are fine (a
+/// normal conversation never notices), a steady flood is not.
+/// shortcut: in memory, so the limit resets when the app restarts.
 fn cooldown(a: &App, c: &Ctx, u: &User) -> Option<Res> {
-    if u.is_admin || a.post_lim.allow(&u.id.to_string()) {
+    if u.is_admin {
         return None;
     }
-    let secs = a.cfg.post_cooldown.as_secs();
+    let wait = a.post_lim.take(&u.id.to_string()).err()?;
+    let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0); // round up
     Some(fail(
         c.clone(),
         StatusCode::TOO_MANY_REQUESTS,
-        format!("Aguarde {secs} segundos entre um post e outro."),
+        format!("Muitas mensagens seguidas. Aguarde {secs} segundos para postar de novo."),
     ))
 }
 
@@ -488,7 +555,7 @@ async fn new_thread(
     let Some(u) = c.user.clone() else {
         return redirect("/login");
     };
-    let Some(b) = a.db(move |c| db::board_by_slug(c, &slug)).await? else {
+    let Some(b) = a.read(move |c| db::board_by_slug(c, &slug)).await? else {
         return fail(c, StatusCode::NOT_FOUND, "Seção não encontrada.");
     };
     let (Some(title), Some(body)) = (
@@ -519,7 +586,7 @@ async fn reply(
     let Some(u) = c.user.clone() else {
         return redirect("/login");
     };
-    let Some(t) = a.db(move |c| db::thread_by_id(c, id)).await? else {
+    let Some(t) = a.read(move |c| db::thread_by_id(c, id)).await? else {
         return fail(c, StatusCode::NOT_FOUND, "Tópico não encontrado.");
     };
     if t.locked && !u.is_admin {
@@ -624,7 +691,7 @@ async fn login(State(a): State<Arc<App>>, c: Ctx, Extension(f): Extension<PostFo
     if pw.len() > 72 {
         return bad(c);
     }
-    let row = a.db(move |c| db::login_row(c, &name)).await?;
+    let row = a.read(move |c| db::login_row(c, &name)).await?;
     // Verify in roughly constant time whether or not the user exists, so
     // response timing does not reveal registered names.
     let dummy = a.dummy_hash.clone();
@@ -669,7 +736,7 @@ async fn logout(State(a): State<Arc<App>>, headers: axum::http::HeaderMap) -> Re
 async fn admin_page(State(a): State<Arc<App>>, c: Ctx, uri: Uri) -> Res {
     let page = page_param(&uri);
     let (boards, (users, total)) = a
-        .db(move |c| Ok((db::list_boards(c)?, db::list_users(c, page)?)))
+        .read(move |c| Ok((db::list_boards(c)?, db::list_users(c, page)?)))
         .await?;
     render(
         StatusCode::OK,

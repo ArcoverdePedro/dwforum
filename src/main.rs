@@ -85,9 +85,58 @@ fn make_admin_pw(c: &rusqlite::Connection, name: &str) -> Result<Option<String>,
     Ok(created.then_some(pw))
 }
 
+/// Creates the admin account named in SUPERUSER with the password in
+/// SUPERPASS (both set in .env), if no account has that name yet. An
+/// existing account is left alone: the password is never reset from .env.
+/// Returns whether it created the account.
+fn ensure_superuser(
+    c: &rusqlite::Connection,
+    name: Option<&str>,
+    pw: Option<&str>,
+) -> Result<bool, String> {
+    let (name, pw) = match (name, pw) {
+        (None, None) => return Ok(false),
+        (Some(n), Some(p)) => (n, p),
+        _ => return Err("superuser: set both SUPERUSER and SUPERPASS, or neither".into()),
+    };
+    if !web::valid_name(name) {
+        return Err(format!(
+            "superuser: invalid SUPERUSER {name:?}: use 3 to 24 of A-Z a-z 0-9 _ -"
+        ));
+    }
+    if !(10..=72).contains(&pw.len()) {
+        return Err("superuser: SUPERPASS must be 10 to 72 bytes".into());
+    }
+    let created = db::user_exists(c, name).and_then(|exists| {
+        if exists {
+            return Ok(false);
+        }
+        db::create_user(c, name, &auth::hash_password(pw), true).map(|_| true)
+    });
+    created.map_err(|e| format!("superuser: {e}"))
+}
+
 fn serve_main(cfg: web::Config) -> ExitCode {
-    let conn = match db::open(&cfg.db_path) {
-        Ok(c) => c,
+    let env = |k| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let (name, pw) = (env("SUPERUSER"), env("SUPERPASS"));
+    let r = db::open(&cfg.db_path)
+        .map_err(|e| format!("open database: {e}"))
+        .and_then(|c| ensure_superuser(&c, name.as_deref(), pw.as_deref()));
+    match r {
+        Ok(true) => eprintln!(
+            "superuser: admin account {:?} created",
+            name.unwrap_or_default()
+        ),
+        Ok(false) => {}
+        Err(e) => {
+            // Stop instead of starting without the admin the .env asks for.
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    let addr = cfg.addr.clone();
+    let a = match web::App::new(&cfg.db_path.clone(), cfg) {
+        Ok(a) => Arc::new(a),
         Err(e) => {
             eprintln!("open database: {e}");
             return ExitCode::FAILURE;
@@ -95,8 +144,6 @@ fn serve_main(cfg: web::Config) -> ExitCode {
     };
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     rt.block_on(async {
-        let addr = cfg.addr.clone();
-        let a = Arc::new(web::App::new(conn, cfg));
         let ln = match Listener::bind(&addr) {
             Ok(l) => l,
             Err(e) => {
@@ -115,7 +162,9 @@ async fn cleanup_loop(a: Arc<web::App>) {
     let mut tick = tokio::time::interval(Duration::from_secs(3600));
     loop {
         tick.tick().await;
-        let _ = a.db(|c| db::delete_expired_sessions(c, db::now())).await;
+        if let Err(e) = a.db(|c| db::maintain(c, db::now())).await {
+            eprintln!("maintenance: {}", e.0);
+        }
     }
 }
 
@@ -167,14 +216,24 @@ impl Listener {
     }
 }
 
+/// Most connections served at once. Past it, new ones wait in the kernel's
+/// accept queue: a flood slows the site down instead of exhausting memory
+/// or file descriptors.
+const MAX_CONNS: usize = 1024;
+
 /// Serves HTTP/1.1 until shutdown resolves, then gives open requests up to
 /// 10 seconds to finish.
 async fn serve(ln: Listener, router: axum::Router, shutdown: impl Future<Output = ()>) {
     let graceful = GracefulShutdown::new();
+    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNS));
     let mut shutdown = std::pin::pin!(shutdown);
     loop {
+        let next = async {
+            let slot = slots.clone().acquire_owned().await;
+            (slot, ln.accept().await)
+        };
         tokio::select! {
-            r = ln.accept() => match r {
+            (slot, r) = next => match r {
                 Ok(io) => {
                     let conn = http1::Builder::new()
                         .timer(TokioTimer::new())
@@ -187,6 +246,7 @@ async fn serve(ln: Listener, router: axum::Router, shutdown: impl Future<Output 
                     let conn = graceful.watch(conn);
                     tokio::spawn(async move {
                         let _ = conn.await;
+                        drop(slot);
                     });
                 }
                 Err(e) => {

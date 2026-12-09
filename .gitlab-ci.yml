@@ -52,11 +52,21 @@ test:
     - cargo test --locked
 
 audit:
-  extends: .rust
+  extends: .pipeline
   stage: test
+  image: rust:1.100-alpine
+  variables:
+    # Prebuilt release binary: compiling cargo-audit takes minutes on the
+    # shared runner. Bump version and checksum together.
+    CARGO_AUDIT_VERSION: "0.23.0"
+    CARGO_AUDIT_SHA256: 4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811
   script:
+    - name="cargo-audit-x86_64-unknown-linux-musl-v$CARGO_AUDIT_VERSION"
+    - wget -qO /tmp/ca.tgz "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv$CARGO_AUDIT_VERSION/$name.tgz"
+    - echo "$CARGO_AUDIT_SHA256  /tmp/ca.tgz" | sha256sum -c -
+    - tar xzf /tmp/ca.tgz -C /tmp
+    - install "/tmp/$name/cargo-audit" /usr/local/cargo/bin/
     # Known vulnerabilities in the crates of Cargo.lock (RustSec database).
-    - cargo install --locked cargo-audit
     - cargo audit
 
 build:
