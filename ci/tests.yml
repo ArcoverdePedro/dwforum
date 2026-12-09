@@ -3,6 +3,11 @@
 # (unprotected renovate/* branches) run exactly these jobs.
 
 .tests:
+  # A newer push to the same branch cancels these (Settings > CI/CD >
+  # "Auto-cancel redundant pipelines", on by default): when several MRs land
+  # in dev together, only the last pipeline runs to the end. Automation jobs
+  # are not interruptible, so a pipeline that started reporting finishes.
+  interruptible: true
   rules:
     # The Renovate schedule runs Renovate and nothing else.
     - if: $TAREFA == "renovate"
