@@ -1,0 +1,115 @@
+# The tests, the same in every pipeline: MRs, dev and main.
+# No job here gets AUTOMATION_TOKEN, and none needs it: Renovate MR pipelines
+# (unprotected renovate/* branches) run exactly these jobs.
+
+.tests:
+  rules:
+    # The Renovate schedule runs Renovate and nothing else.
+    - if: $TAREFA == "renovate"
+      when: never
+    - when: on_success
+
+.rust:
+  extends: .tests
+  image: rust:1.100-alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915
+  variables:
+    CARGO_HOME: $CI_PROJECT_DIR/.cargo
+
+# fmt, clippy, tests, shell scripts, forbidden files, external URLs.
+check:
+  extends: .rust
+  stage: test
+  cache:
+    key:
+      files: [Cargo.lock]
+    paths: [.cargo/registry, target]
+  script:
+    # Not version-pinned (Alpine keeps only the current package); they only
+    # check, nothing from them ends up in the images.
+    - apk add --no-cache bash git shellcheck
+    - rustup component add rustfmt clippy
+    - scripts/check.sh
+
+# Known vulnerabilities in the crates of Cargo.lock (RustSec database).
+audit:
+  extends: .rust
+  stage: test
+  variables:
+    # Prebuilt release binary: compiling cargo-audit takes minutes. Renovate
+    # bumps the version in an MR that is NOT merged automatically: the job
+    # fails until CARGO_AUDIT_SHA256 is updated by hand (see the MR text).
+    CARGO_AUDIT_VERSION: "0.23.0"
+    CARGO_AUDIT_SHA256: 4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811
+  script:
+    - name="cargo-audit-x86_64-unknown-linux-musl-v$CARGO_AUDIT_VERSION"
+    - wget -qO /tmp/ca.tgz "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv$CARGO_AUDIT_VERSION/$name.tgz"
+    - echo "$CARGO_AUDIT_SHA256  /tmp/ca.tgz" | sha256sum -c -
+    - tar xzf /tmp/ca.tgz -C /tmp
+    - "/tmp/$name/cargo-audit audit"
+
+# Secrets anywhere in the history, not only in the last commit.
+gitleaks:
+  extends: .tests
+  stage: test
+  image:
+    name: zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+    entrypoint: [""]
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
+    - gitleaks git --no-banner --redact --verbose .
+
+# This CI configuration against GitLab's schema. GitLab itself also refuses
+# to start a pipeline from an invalid file, so a broken MR cannot be merged.
+lint:ci:
+  extends: .tests
+  stage: test
+  image: python:3.15-alpine3.25@sha256:48c53a5a356e3f955049f568808a1497e3d2fed2db1f792b6525218e3bf7d8c7
+  script:
+    - pip install --quiet --disable-pip-version-check --root-user-action=ignore -r ci/lint-requirements.txt
+    - check-jsonschema --builtin-schema vendor.gitlab-ci --data-transform gitlab-ci .gitlab-ci.yml ci/*.yml
+
+# The whole stack built from scratch and exercised (scripts/stack-test.sh).
+# The images it built are kept for the Trivy jobs: Rust is compiled in
+# release mode once per pipeline, and nothing goes to the registry.
+stack:
+  extends: .tests
+  stage: test
+  image: docker:29@sha256:637dfe00c0d4978768f4037864ecf8cb35f7a7ca6125f588fda21846f324141f
+  services:
+    - name: docker:29-dind@sha256:637dfe00c0d4978768f4037864ecf8cb35f7a7ca6125f588fda21846f324141f
+      alias: docker
+  variables:
+    DOCKER_TLS_CERTDIR: /certs
+  script:
+    - scripts/stack-test.sh images
+  artifacts:
+    paths: [images/]
+    expire_in: 1 day
+
+# Fixable HIGH/CRITICAL vulnerabilities in the images the stack job built.
+.trivy:
+  extends: .tests
+  stage: scan
+  needs: [stack]
+  image:
+    name: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+    entrypoint: [""]
+  variables:
+    TRIVY_CACHE_DIR: .trivycache
+  cache:
+    key: trivy
+    paths: [.trivycache]
+  script:
+    - trivy image --exit-code 1 --ignore-unfixed --severity HIGH,CRITICAL --input "images/$IMAGE.tar"
+
+trivy:forum:
+  extends: .trivy
+  variables:
+    IMAGE: forum
+
+trivy:tor:
+  extends: .trivy
+  variables:
+    IMAGE: tor

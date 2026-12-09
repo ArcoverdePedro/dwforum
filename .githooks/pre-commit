@@ -1,11 +1,11 @@
 #!/bin/sh
 # Enable once per clone: git config core.hooksPath .githooks
-set -e
-if grep -rnE 'https?://' templates static; then
-  echo "external URL in templates/static: pages must load nothing from outside the onion"; exit 1
+# Same checks as the CI job `check` (scripts/check.sh), plus gitleaks on what
+# is staged; CI runs gitleaks on the whole history.
+set -eu
+scripts/check.sh
+if command -v gitleaks >/dev/null; then
+  gitleaks git --staged --no-banner --redact
+else
+  echo "pre-commit: gitleaks not installed, skipping the secret scan" >&2
 fi
-if command -v cargo >/dev/null; then
-  cargo fmt --check
-  cargo clippy --quiet --all-targets -- -D warnings
-fi
-if command -v gitleaks >/dev/null; then gitleaks git --staged --no-banner --redact; fi

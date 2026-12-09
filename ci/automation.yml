@@ -1,0 +1,69 @@
+# The only jobs that get AUTOMATION_TOKEN (project access token, Maintainer,
+# api + write_repository). The CI/CD variable is masked, protected and has
+# environment scope "automation": it reaches jobs that declare that
+# environment, on protected branches (main, dev), and no others.
+
+.automation:
+  stage: automation
+  environment:
+    name: automation
+    action: access   # only for the variable; records no deployment
+  # One at a time: these jobs push, edit the MR or edit the issue.
+  resource_group: automation
+  image: alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  variables:
+    GIT_DEPTH: "0"   # commit lists and merges need the whole history
+  before_script:
+    - apk add --no-cache git curl jq
+
+# dev passed: open or update the dev -> main MR, close the failure issue.
+dev:passed:
+  extends: .automation
+  rules:
+    - if: $CI_COMMIT_BRANCH == "dev" && $TAREFA != "renovate"
+      when: on_success
+  script:
+    - ci/automation.sh dev-passed
+
+# dev failed: open the issue "Testes da branch dev falharam" or comment on it.
+dev:failed:
+  extends: .automation
+  rules:
+    - if: $CI_COMMIT_BRANCH == "dev" && $TAREFA != "renovate"
+      when: on_failure
+  script:
+    - ci/automation.sh dev-failed
+
+# main passed: bring it into dev (creates dev the first time).
+sincronizar-dev:
+  extends: .automation
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $TAREFA != "renovate"
+      when: on_success
+  script:
+    - ci/automation.sh sync-dev
+
+# Scheduled (TAREFA=renovate, on main): dependency MRs against dev.
+renovate:
+  extends: .automation
+  image: renovate/renovate:45.19.0@sha256:b67ab160f2a7644924de421240ab488f04d827b8fd2ebe56b5c0043755026bf4
+  resource_group: renovate
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $TAREFA == "renovate"
+  variables:
+    GIT_DEPTH: "1"
+    RENOVATE_TOKEN: $AUTOMATION_TOKEN
+    RENOVATE_PLATFORM: gitlab
+    RENOVATE_ENDPOINT: $CI_API_V4_URL
+    RENOVATE_REPOSITORIES: $CI_PROJECT_PATH
+    RENOVATE_ONBOARDING: "false"
+    RENOVATE_REQUIRE_CONFIG: required
+    RENOVATE_GIT_AUTHOR: "Renovate Bot <renovate-bot@noreply.invalid>"
+    RENOVATE_BASE_DIR: $CI_PROJECT_DIR/.renovate
+    LOG_LEVEL: info
+  cache:
+    key: renovate
+    paths: [.renovate]
+  before_script: []
+  script:
+    - renovate
