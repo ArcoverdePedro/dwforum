@@ -1,7 +1,9 @@
 # Dependabot's minor and patch updates of Go modules and of the pip tool
-# that lints the CI are merged into dev by themselves, once every required
-# test passed (auto-merge waits for them). Everything else, and anything
-# aimed at main (security updates), waits for a person.
+# that lints the CI are merged into dev by themselves, once their tests
+# passed. This only labels them "automerge"; dev-flow.yml merges a labelled
+# PR when the tests of its latest commit pass (GitHub Free has no
+# auto-merge for private repositories). Everything else, and anything aimed
+# at main (security updates), waits for a person.
 name: dependabot-automerge
 
 on: pull_request
@@ -9,11 +11,10 @@ on: pull_request
 permissions: {}
 
 jobs:
-  automerge:
+  label:
     if: github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.base.ref == 'dev'
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
       pull-requests: write
     steps:
       - id: meta
@@ -23,5 +24,7 @@ jobs:
           && contains(fromJSON('["version-update:semver-minor", "version-update:semver-patch"]'), steps.meta.outputs.update-type)
         env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.html_url }}
-        run: gh pr merge --auto --merge "$PR"
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        # The issues API creates the label the first time.
+        run: gh api "repos/$GH_REPO/issues/$PR/labels" -f "labels[]=automerge" >/dev/null
