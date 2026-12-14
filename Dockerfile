@@ -1,17 +1,17 @@
 # Base images are pinned by digest; Renovate updates tag and digest together
 # (MR into dev, see README). A rebuild alone never changes them.
-FROM rust:1.100-alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS build
+FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
 WORKDIR /src
-COPY Cargo.toml Cargo.lock ./
-# Dependencies first, in their own layer: code changes do not rebuild them.
-RUN mkdir src && echo 'fn main() {}' > src/main.rs \
- && cargo build --release --locked && rm -rf src
-COPY src ./src
+# Modules first, in their own layer: code changes do not download them again.
+COPY go.mod go.sum ./
+RUN go mod download
+COPY *.go ./
 COPY templates ./templates
 COPY static ./static
-# On Alpine (musl) the binary is fully static, SQLite included.
-RUN touch src/main.rs && cargo build --release --locked \
- && mkdir -p /out/data /out/run/forum && cp target/release/forum /out/forum
+# CGO off: a fully static binary, SQLite included (pure Go driver).
+# -trimpath and an empty build ID keep local paths out of the binary.
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -buildid=" -o /out/forum . \
+ && mkdir -p /out/data /out/run/forum
 
 # Distroless: no shell, no package manager, runs as uid 65532.
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5

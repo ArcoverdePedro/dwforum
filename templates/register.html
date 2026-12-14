@@ -1,13 +1,12 @@
-{% extends "layout.html" %}
-{% block title %}Cadastro — {{ c.site }}{% endblock %}
-{% block content %}
+{{define "title"}}Cadastro — {{.Site}}{{end}}
+{{define "content"}}
 <form method="post" action="/register" class="narrow card center">
   <h1>Cadastro</h1>
   <p class="note">Sem e-mail e sem recuperação de senha automática. Não reutilize nomes ou senhas de outros sites.</p>
-  <input type="hidden" name="csrf" value="{{ c.csrf }}">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
   <label>Nome <input name="name" required minlength="3" maxlength="24" pattern="[A-Za-z0-9_\-]+" autocomplete="username"></label>
   <label>Senha (mín. 10) <input name="password" type="password" required minlength="10" maxlength="72" autocomplete="new-password"></label>
   <label>Repita a senha <input name="password2" type="password" required minlength="10" maxlength="72" autocomplete="new-password"></label>
   <button>Cadastrar</button>
 </form>
-{% endblock %}
+{{end}}

@@ -5,7 +5,7 @@ Fórum minimalista para rodar como **serviço onion (Tor)**, feito para quase n�
 - **Zero JavaScript**: funciona no Tor Browser no nível de segurança "Safest". A CSP bloqueia qualquer script.
 - **Nenhuma requisição externa**: sem CDN, fontes ou analytics. Nenhum IP é registrado (atrás do Tor eles nem existem).
 - **O container do fórum não tem rede** (`network_mode: none`). O Tor fala com ele por um socket Unix, então mesmo um bug no app não consegue vazar o IP do servidor.
-- Binário Rust único e estático + SQLite, numa imagem distroless (sem shell), somente leitura, sem capabilities.
+- Binário Go único e estático + SQLite, numa imagem distroless (sem shell), somente leitura, sem capabilities.
 - Contas sem e-mail, sessões com tokens com hash, CSRF em todos os formulários, bcrypt, intervalo mínimo entre posts e limite de cadastros. Os limites de login e cadastro valem por circuito Tor (o Tor informa o ID do circuito ao fórum), então um visitante não consegue bloquear o acesso dos outros. Cada conta aceita ainda 10 senhas erradas seguidas, depois uma por minuto; uma senha certa zera a contagem.
 - Moderação: criar/apagar seções, apagar posts/tópicos, trancar tópicos, banir (com opção de apagar todo o conteúdo do usuário).
 
@@ -43,10 +43,10 @@ O Renovate atualiza as dependências sozinho, mas **nada chega na `main` sem pas
 
 ```
 Renovate (pipeline agendado diário, só roda o Renovate)
-   └─ MR para a dev (semanal: crates, imagens, lockfile; na hora: alertas de segurança)
+   └─ MR para a dev (semanal: módulos Go, imagens; na hora: alertas de segurança)
         └─ testes completos no MR
-             └─ passou: merge automático na dev (crates minor/patch com 7+ dias)
-                ou espera você (imagens Docker, major, segurança, cargo-audit, lockfile)
+             └─ passou: merge automático na dev (módulos Go minor/patch com 7+ dias)
+                ou espera você (imagens Docker, toolchain Go, major, segurança)
                   └─ pipeline da dev: testes completos de novo
                        ├─ passou → abre/atualiza o MR dev → main  ← você revisa e faz o merge
                        └─ falhou → issue "Testes da branch dev falharam" (fecha sozinha quando volta a passar)
@@ -57,8 +57,9 @@ reteste semanal da dev (agendado), mesmo sem mudança: CVEs novos, pacotes novos
 
 Testes completos, os mesmos em todo MR, na `dev` e na `main` (`ci/tests.yml`):
 
-- `check`: `scripts/check.sh` (URLs externas, arquivos proibidos no git, `shellcheck`, `cargo fmt`, `clippy -D warnings`, `cargo test`); o hook de pre-commit roda o mesmo script;
-- `audit`: `cargo audit` (crates com vulnerabilidade conhecida);
+- `check`: `scripts/check.sh` (URLs externas, arquivos proibidos no git, `shellcheck`, `gofmt`, `go vet`, `go test -race`); o hook de pre-commit roda o mesmo script;
+- `lint:go`: `golangci-lint` com `gosec`, `staticcheck` e afins (`.golangci.yml`);
+- `audit`: `govulncheck` (vulnerabilidades conhecidas nos módulos Go e na biblioteca padrão que o código de fato chama);
 - `gitleaks`: segredos no histórico inteiro do git;
 - `lint:ci`: este CI contra o schema do GitLab;
 - `stack`: `scripts/stack-test.sh`, que constrói as duas imagens do zero, sobe a stack, confere que `forum` e `tor` ficam saudáveis, abre a página pelo socket e testa backup + restauração;
@@ -68,20 +69,16 @@ Testes completos, os mesmos em todo MR, na `dev` e na `main` (`ci/tests.yml`):
 
 | O quê | Quem atualiza | Quando |
 |---|---|---|
-| Crates (`Cargo.toml`, minor/patch) | Renovate, merge automático na dev | MR semanal (segunda), versões com 7+ dias |
-| Crates transitivos (`Cargo.lock`) | Renovate (`lockFileMaintenance`), **você** faz o merge | MR semanal: o `cargo update` pode puxar versões com menos de 7 dias |
-| Imagens dos Dockerfiles (`rust`, `distroless`, `alpine`) | Renovate (tag + digest), **você** faz o merge | MR semanal "docker images" (veja abaixo) |
-| Imagens do CI (`docker`, `trivy`, `gitleaks`, `python`, `curl`, `renovate`) | Renovate (tag + digest), **você** faz o merge | no mesmo MR semanal "docker images" |
-| Toolchain Rust (Dockerfile + CI juntos) | Renovate, MR próprio "rust toolchain", **você** faz o merge | quando sai uma versão |
-| `cargo-audit` (versão + SHA256 no `ci/tests.yml`) | Renovate abre o MR; **você** calcula o hash (o comando vem no MR) | quando sai uma versão |
+| Módulos Go (`go.mod`/`go.sum`, minor/patch, incluindo o `govulncheck`) | Renovate (com `go mod tidy`), merge automático na dev | MR semanal (segunda), versões com 7+ dias |
+| Imagens dos Dockerfiles (`golang`, `distroless`, `alpine`) | Renovate (tag + digest), **você** faz o merge | MR semanal "docker images" (veja abaixo) |
+| Imagens do CI (`docker`, `trivy`, `gitleaks`, `golangci-lint`, `python`, `curl`, `renovate`) | Renovate (tag + digest), **você** faz o merge | no mesmo MR semanal "docker images" |
+| Toolchain Go (imagem `golang` no Dockerfile e no CI + diretiva `go` do `go.mod`, juntos) | Renovate, MR próprio "go toolchain", **você** faz o merge | quando sai uma versão |
 | `check-jsonschema` (lint do CI) | Renovate, merge automático na dev | MR semanal, 7+ dias |
 | Updates major (qualquer um) | Renovate abre, **você** decide | quando sai |
 | Alertas de vulnerabilidade | Renovate, **você** faz o merge | na hora, sem esperar 7 dias |
 | Pacotes do Alpine, incluindo o Tor (`apk upgrade`, sem versão fixa) | ninguém fixa: vêm a cada build do zero | reteste semanal da dev (com Trivy) e rebuild de segunda no servidor |
 
-Por que as imagens Docker não têm merge automático: o Renovate muitas vezes não sabe a data de publicação delas. O Docker Hub recusa listar mais de 1000 tags sem login (caso de `rust`, `python`, `docker` e `renovate`), o gcr.io não informa datas, e um update só de digest não tem data. Sem data, não dá para garantir os 7 dias; por isso elas vêm num MR semanal que espera você.
-
-O `cargo-audit` é baixado já compilado e conferido por SHA256. O Renovate não sabe calcular o hash novo, e calcular no próprio CI não serviria para nada (o hash viria do mesmo download que ele deveria conferir). Por isso o MR dele não tem merge automático: o job `audit` falha até você colar o hash novo.
+Por que as imagens Docker não têm merge automático: o Renovate muitas vezes não sabe a data de publicação delas. O Docker Hub recusa listar mais de 1000 tags sem login (caso de `golang`, `python`, `docker` e `renovate`), o gcr.io não informa datas, e um update só de digest não tem data. Sem data, não dá para garantir os 7 dias; por isso elas vêm num MR semanal que espera você.
 
 ### Configuração no GitLab (uma vez só)
 
@@ -91,7 +88,7 @@ O `cargo-audit` é baixado já compilado e conferido por SHA256. O Renovate não
    - *Visibility*: **Masked** (ou *Masked and hidden*);
    - **Protect variable** marcado (só chega a `main` e `dev`);
    - **Environment scope: `automation`**. Só os jobs `renovate`, `dev:passed`, `dev:failed` e `sincronizar-dev` declaram esse environment; os jobs de teste, que compilam código de terceiros, não recebem o token.
-4. Na mesma tela, **`GITHUB_COM_TOKEN`**: um token do GitHub sem nenhuma permissão (*fine-grained*, só repositórios públicos), Masked, Protected, environment scope `automation`. Sem ele o Renovate não consegue ver as versões do `cargo-audit` (ele pula essa dependência) e não traz changelogs.
+4. Na mesma tela, **`GITHUB_COM_TOKEN`**: um token do GitHub sem nenhuma permissão (*fine-grained*, só repositórios públicos), Masked, Protected, environment scope `automation`. Opcional: sem ele o Renovate funciona, mas não traz os changelogs nos MRs e pode esbarrar no limite de requisições anônimas do GitHub.
 5. **Settings → Merge requests**:
    - *Merge method*: **Merge commit**;
    - *Squash commits*: "Allow" ou "Do not allow" (nunca "Require");
@@ -116,27 +113,27 @@ Estimativa por pipeline de testes completo (minutos somados de todos os jobs, qu
 
 | Job | Minutos | Por quê |
 |---|---|---|
-| `stack` | 10–13 | build release do Rust do zero com `lto = true` e `codegen-units = 1` (4,3 min medidos com 2 CPUs rápidas; o runner é mais lento), imagem do Tor, subir a stack e testar a restauração |
-| `check` | 3–7 | `clippy` + `cargo test`; mais perto de 7 quando o `Cargo.lock` muda e o cache esfria |
-| `audit`, `gitleaks`, `lint:ci` | ~2 | |
+| `stack` | 4–6 | build das duas imagens do zero, subir a stack e testar a restauração (o script inteiro levou 2,2 min numa máquina local rápida; o runner é mais lento e ainda sobe o dind) |
+| `check` | 2–4 | `go vet` + `go test -race`; mais perto de 4 quando o `go.sum` muda e o cache esfria |
+| `lint:go`, `audit`, `gitleaks`, `lint:ci` | ~3 | |
 | `trivy:forum` + `trivy:tor` | ~2 | baixa a base de vulnerabilidades |
-| **Total** | **~17–24** | a build release é mais da metade |
+| **Total** | **~11–15** | estimativa: ainda não medida no runner do GitLab |
 
 Por mês, num mês típico:
 
 | O quê | Pipelines | Minutos |
 |---|---|---|
 | Renovate diário (só o job `renovate`) | 30 | ~60 |
-| MRs do Renovate (crates, imagens, lockfile; às vezes toolchain, major, segurança) | ~14 | ~280 |
-| Pipeline da `dev` depois de cada merge na dev | ~14 | ~280 |
-| Reteste semanal da `dev` | 4 | ~80 |
-| Merge do MR `dev → main` (pipeline da `main`; a sincronização seguinte é fast-forward sem pipeline) | ~4 | ~80 |
+| MRs do Renovate (módulos Go, imagens; às vezes toolchain, major, segurança) | ~14 | ~180 |
+| Pipeline da `dev` depois de cada merge na dev | ~14 | ~180 |
+| Reteste semanal da `dev` | 4 | ~50 |
+| Merge do MR `dev → main` (pipeline da `main`; a sincronização seguinte é fast-forward sem pipeline) | ~4 | ~50 |
 | Jobs de MR/issue/sincronização | ~25 | ~10 |
-| **Total** | | **~790**, mais os seus próprios MRs |
+| **Total** | | **~530**, mais os seus próprios MRs |
 
-**Isso passa da cota de 400 minutos.** Com a cota estourada, os pipelines param até o mês seguinte (ou até comprar minutos). Formas de caber, da mais eficaz para a menos:
+**Isso ainda passa da cota de 400 minutos** (bem menos que os ~790 da versão em Rust, cuja build release dominava o custo). Com a cota estourada, os pipelines param até o mês seguinte (ou até comprar minutos). Formas de caber, da mais eficaz para a menos:
 
-- **Fazer o merge na dev de uma vez só:** os jobs de teste são `interruptible`, então um push novo na dev cancela o pipeline anterior que ainda está testando (*Settings → CI/CD → Auto-cancel redundant pipelines*, ligado por padrão). Se você mesclar os MRs semanais que esperam por você em sequência, só o último pipeline da dev roda até o fim. Corta até ~200 min.
+- **Fazer o merge na dev de uma vez só:** os jobs de teste são `interruptible`, então um push novo na dev cancela o pipeline anterior que ainda está testando (*Settings → CI/CD → Auto-cancel redundant pipelines*, ligado por padrão). Se você mesclar os MRs semanais que esperam por você em sequência, só o último pipeline da dev roda até o fim. Corta até ~130 min.
 - **Renovate semanal em vez de diário:** corta ~50 min, mas os alertas de segurança passam a esperar até 7 dias.
 - **Comprar minutos** (pacote de 1000 minutos no GitLab.com) ou **usar um runner próprio** (não conta na cota; precisa de `privileged = true` para o dind).
 
@@ -177,26 +174,26 @@ sudo docker run --rm -v dwforum_tor-data:/t -v dwforum_forum-data:/f -v "$PWD":/
 
 ## Desenvolvimento
 
-Com Rust instalado ([rustup](https://rustup.rs)):
+Com Go instalado (versão do `go.mod`; com `GOTOOLCHAIN=auto`, o padrão, o `go` baixa a versão certa sozinho):
 
 ```sh
-cargo test
-FORUM_DB=./dev.db FORUM_ADDR=:8080 cargo run     # http://localhost:8080
-FORUM_DB=./dev.db cargo run -- -make-admin chefe # admin local
+go test ./...
+FORUM_DB=./dev.db FORUM_ADDR=:8080 go run .      # http://localhost:8080
+FORUM_DB=./dev.db go run . -make-admin chefe    # admin local
 git config core.hooksPath .githooks             # pre-commit: scripts/check.sh + gitleaks
 scripts/check.sh                                # o mesmo do job `check` do CI
 scripts/stack-test.sh                           # sobe a stack inteira num projeto à parte e testa (Docker)
 ```
 
-`scripts/check.sh` faz as checagens rápidas: URLs externas, arquivos proibidos no git (`.env`, `*.db`, chaves do Tor, backups), `shellcheck`, `cargo fmt`, `clippy` e `cargo test`. `scripts/stack-test.sh` constrói as duas imagens do zero, sobe a stack com volumes próprios (não toca no fórum que estiver rodando) e confere que os containers ficam saudáveis, que a página abre pelo socket e que um backup restaurado volta ao estado certo.
+`scripts/check.sh` faz as checagens rápidas: URLs externas, arquivos proibidos no git (`.env`, `*.db`, chaves do Tor, backups), `shellcheck`, `gofmt`, `go vet`, `go test -race` e, se instalado, `golangci-lint`. `scripts/stack-test.sh` constrói as duas imagens do zero, sobe a stack com volumes próprios (não toca no fórum que estiver rodando) e confere que os containers ficam saudáveis, que a página abre pelo socket e que um backup restaurado volta ao estado certo.
 
-Sem Rust instalado:
+Sem Go instalado:
 
 ```sh
-docker run --rm -v "$PWD":/src -w /src rust:1.100-alpine cargo test
+docker run --rm -v "$PWD":/src -w /src golang:1.27.5-alpine go test ./...
 ```
 
-Um `forum.db` criado pela versão antiga em Go funciona sem migração: o esquema e as senhas (bcrypt) são os mesmos.
+Um `forum.db` criado por qualquer versão anterior (a primeira em Go ou a em Rust) funciona sem migração: o esquema e as senhas (bcrypt) são os mesmos. As sessões abertas também continuam valendo.
 
 ## Cuidados operacionais
 

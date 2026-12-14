@@ -1,0 +1,891 @@
+package main
+
+// End-to-end tests through the handler, plus the real server for what only
+// it does (PROXY line, missing Date header).
+
+import (
+	"bufio"
+	"context"
+	"database/sql"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+)
+
+func TestMain(m *testing.M) {
+	// Cost 12 takes a quarter second per hash, much more under -race.
+	bcryptCost = bcrypt.MinCost
+	os.Exit(m.Run())
+}
+
+type testApp struct {
+	t   *testing.T
+	a   *app
+	h   http.Handler
+	dir string
+}
+
+func newTestApp(t *testing.T, tweak func(*app)) *testApp {
+	t.Helper()
+	t.Parallel()
+	dir := t.TempDir()
+	a, err := newApp(config{
+		dbPath:       filepath.Join(dir, "forum.db"),
+		title:        "Teste",
+		regOpen:      true,
+		postCooldown: 0,
+		postBurst:    1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.close)
+	if tweak != nil {
+		tweak(a)
+	}
+	return &testApp{t: t, a: a, h: a.routes(), dir: dir}
+}
+
+func noLimits(a *app) {
+	a.regLim = newLimiter(0, 1)
+	a.regAllLim = newLimiter(0, 1)
+	a.loginLim = newLimiter(0, 1)
+	a.loginNameLim = newLimiter(0, 1)
+}
+
+func (ta *testApp) exec(q string) {
+	ta.t.Helper()
+	if _, err := ta.a.writer.Exec(q); err != nil {
+		ta.t.Fatal(err)
+	}
+}
+
+func (ta *testApp) count(q string) int64 {
+	ta.t.Helper()
+	var n int64
+	if err := ta.a.writer.QueryRow(q).Scan(&n); err != nil {
+		ta.t.Fatal(err)
+	}
+	return n
+}
+
+// client is a browser stand-in: it keeps cookies and follows redirects.
+type client struct {
+	ta  *testApp
+	mu  sync.Mutex
+	jar map[string]string
+	// The Tor circuit the requests come in on, as serve would tag them.
+	circuit string
+}
+
+func (ta *testApp) client() *client { return &client{ta: ta, jar: map[string]string{}} }
+
+func (ta *testApp) clientOn(circuit string) *client {
+	c := ta.client()
+	c.circuit = circuit
+	return c
+}
+
+func (c *client) send(method, path string, form url.Values) (int, string) {
+	for {
+		var body io.Reader
+		if form != nil {
+			body = strings.NewReader(form.Encode())
+		}
+		req := httptest.NewRequest(method, path, body)
+		if c.circuit != "" {
+			req = req.WithContext(context.WithValue(req.Context(), circuitKey, c.circuit))
+		}
+		if form != nil {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		c.mu.Lock()
+		for k, v := range c.jar {
+			req.AddCookie(&http.Cookie{Name: k, Value: v}) // #nosec G124 -- request cookie in a test
+		}
+		c.mu.Unlock()
+		rec := httptest.NewRecorder()
+		c.ta.h.ServeHTTP(rec, req)
+		res := rec.Result()
+		c.mu.Lock()
+		for _, ck := range res.Cookies() {
+			if ck.MaxAge < 0 {
+				delete(c.jar, ck.Name)
+			} else {
+				c.jar[ck.Name] = ck.Value
+			}
+		}
+		c.mu.Unlock()
+		if res.StatusCode >= 300 && res.StatusCode < 400 {
+			path, _, _ = strings.Cut(res.Header.Get("Location"), "#")
+			method, form = http.MethodGet, nil
+			continue
+		}
+		return res.StatusCode, rec.Body.String()
+	}
+}
+
+func (c *client) get(path string) (int, string) { return c.send(http.MethodGet, path, nil) }
+
+func (c *client) csrf() string {
+	c.mu.Lock()
+	tok, ok := c.jar["csrf"]
+	c.mu.Unlock()
+	if !ok {
+		c.get("/")
+		c.mu.Lock()
+		tok = c.jar["csrf"]
+		c.mu.Unlock()
+	}
+	return tok
+}
+
+// post sends fields (name, value, name, value...) with the CSRF token,
+// unless fields bring their own.
+func (c *client) post(path string, fields ...string) (int, string) {
+	form := url.Values{}
+	for i := 0; i+1 < len(fields); i += 2 {
+		form.Add(fields[i], fields[i+1])
+	}
+	if !form.Has("csrf") {
+		form.Set("csrf", c.csrf())
+	}
+	return c.send(http.MethodPost, path, form)
+}
+
+const goodPW = "correct horse battery"
+
+func (c *client) register(name string) {
+	c.ta.t.Helper()
+	code, body := c.post("/register", "name", name, "password", goodPW, "password2", goodPW)
+	if code != 200 || !strings.Contains(body, name) {
+		c.ta.t.Fatalf("register %s: %d %s", name, code, body)
+	}
+}
+
+func (c *client) login(name, pw string) (int, string) {
+	return c.post("/login", "name", name, "password", pw)
+}
+
+func wantCode(t *testing.T, got, want int, what string) {
+	t.Helper()
+	if got != want {
+		t.Errorf("%s: got %d, want %d", what, got, want)
+	}
+}
+
+func TestForumFlow(t *testing.T) {
+	ta := newTestApp(t, noLimits)
+	admin := ta.client()
+	admin.register("admin")
+	ta.exec("UPDATE users SET is_admin = 1 WHERE name = 'admin'")
+
+	code, _ := admin.post("/admin/boards", "slug", "avisos", "name", "Avisos", "description", "Recados")
+	wantCode(t, code, 200, "create board")
+
+	user := ta.client()
+	user.register("alice")
+
+	// Regular users cannot reach admin pages.
+	code, _ = user.get("/admin")
+	wantCode(t, code, 404, "user on /admin")
+
+	code, body := user.post("/b/geral", "title", "Olá mundo", "body", "<script>alert(1)</script>")
+	if code != 200 || !strings.Contains(body, "Olá mundo") {
+		t.Fatalf("new thread: %d", code)
+	}
+	if strings.Contains(body, "<script>") || !strings.Contains(body, "&lt;script&gt;") {
+		t.Error("post body was not escaped")
+	}
+
+	code, body = user.post("/t/1", "body", "segunda mensagem")
+	if code != 200 || !strings.Contains(body, "segunda mensagem") {
+		t.Errorf("reply: %d", code)
+	}
+
+	// Anonymous visitors can read but not post.
+	anon := ta.client()
+	if code, body := anon.get("/b/geral"); code != 200 || !strings.Contains(body, "Olá mundo") {
+		t.Errorf("anon board view: %d", code)
+	}
+	if code, body := anon.post("/t/1", "body", "spam"); code != 200 || !strings.Contains(body, "Entrar") {
+		t.Errorf("anon reply should redirect to login: %d", code)
+	}
+
+	// Admin locks the thread; user can no longer reply.
+	admin.post("/admin/threads/1/lock", "locked", "1")
+	code, _ = user.post("/t/1", "body", "depois de trancar")
+	wantCode(t, code, 403, "reply to locked thread")
+
+	// Ban with purge removes the user's content and session.
+	admin.post("/admin/ban", "name", "alice", "purge", "yes")
+	code, _ = user.get("/t/1")
+	wantCode(t, code, 404, "purged thread")
+	if _, body := user.get("/"); strings.Contains(body, "alice") {
+		t.Error("banned user still logged in")
+	}
+	code, _ = user.login("alice", goodPW)
+	wantCode(t, code, 401, "banned user login")
+}
+
+func TestCSRFRejected(t *testing.T) {
+	ta := newTestApp(t, nil)
+	c := ta.client()
+	c.csrf()
+	code, _ := c.post("/register", "csrf", "wrong", "name", "bob", "password", "0123456789", "password2", "0123456789")
+	wantCode(t, code, 403, "wrong CSRF token")
+}
+
+func TestPostCooldown(t *testing.T) {
+	ta := newTestApp(t, func(a *app) { a.postLim = newLimiter(time.Minute, 1) })
+	ta.exec("INSERT INTO boards (slug, name) VALUES ('b', 'B')")
+	c := ta.client()
+	c.register("carol")
+	code, _ := c.post("/b/b", "title", "um", "body", "x")
+	wantCode(t, code, 400, "short title")
+	code, _ = c.post("/b/b", "title", "primeiro", "body", "x")
+	wantCode(t, code, 200, "first post")
+	code, body := c.post("/b/b", "title", "segundo", "body", "x")
+	wantCode(t, code, 429, "cooldown")
+	if !strings.Contains(body, "Aguarde 60 segundos") {
+		t.Errorf("wait shown: %s", body)
+	}
+}
+
+func TestSecurityHeaders(t *testing.T) {
+	ta := newTestApp(t, nil)
+	rec := httptest.NewRecorder()
+	ta.h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	h := rec.Result().Header
+	if csp := h.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") || strings.Contains(csp, "script-src") {
+		t.Errorf("CSP: %s", csp)
+	}
+	if v := h.Get("Referrer-Policy"); v != "no-referrer" {
+		t.Errorf("Referrer-Policy: %s", v)
+	}
+	if v := h.Get("Cache-Control"); v != "no-store" {
+		t.Errorf("Cache-Control: %s", v)
+	}
+	for _, name := range []string{"Server", "X-Powered-By"} {
+		if _, ok := h[name]; ok {
+			t.Errorf("response leaks header %s", name)
+		}
+	}
+}
+
+func TestLoginWrongPassword(t *testing.T) {
+	ta := newTestApp(t, nil)
+	ta.client().register("dave")
+	other := ta.client()
+	code, _ := other.login("dave", "wrong password!")
+	wantCode(t, code, 401, "wrong password")
+	code, _ = other.login("nobody", "whatever123")
+	wantCode(t, code, 401, "unknown user")
+}
+
+// A name no account can have is refused before the rate limiter stores it,
+// so a flood of huge random names cannot fill memory.
+func TestLoginInvalidNameNotStored(t *testing.T) {
+	ta := newTestApp(t, nil)
+	code, _ := ta.client().login(strings.Repeat("x", 300), "whatever123")
+	wantCode(t, code, 401, "invalid name")
+	if n := ta.a.loginLim.len(); n != 0 {
+		t.Errorf("limiter stored an invalid name (%d keys)", n)
+	}
+}
+
+// Deleting an opening post or a board must also remove other users' replies.
+// This relies on ON DELETE CASCADE, which only works with foreign_keys on.
+func TestDeleteCascades(t *testing.T) {
+	ta := newTestApp(t, noLimits)
+	admin := ta.client()
+	admin.register("admin")
+	ta.exec("UPDATE users SET is_admin = 1 WHERE name = 'admin'")
+	bob := ta.client()
+	bob.register("bob")
+
+	// Thread by admin, reply by bob; deleting the opening post removes both.
+	admin.post("/b/geral", "title", "primeiro", "body", "abre")
+	bob.post("/t/1", "body", "resposta")
+	if n := ta.count("SELECT COUNT(*) FROM posts"); n != 2 {
+		t.Fatalf("setup: %d posts", n)
+	}
+	first := ta.count("SELECT MIN(id) FROM posts WHERE thread_id = 1")
+	admin.post(fmt.Sprintf("/admin/posts/%d/delete", first))
+	if n := ta.count("SELECT COUNT(*) FROM posts"); n != 0 {
+		t.Errorf("deleting the opening post left %d posts", n)
+	}
+
+	// Deleting a board removes its threads and every post in them.
+	admin.post("/b/geral", "title", "segundo", "body", "abre")
+	bob.post("/t/2", "body", "resposta")
+	board := ta.count("SELECT id FROM boards WHERE slug = 'geral'")
+	admin.post(fmt.Sprintf("/admin/boards/%d/delete", board), "confirm", "yes")
+	if n := ta.count("SELECT COUNT(*) FROM threads") + ta.count("SELECT COUNT(*) FROM posts"); n != 0 {
+		t.Errorf("deleting a board left %d threads and posts", n)
+	}
+}
+
+// Parallel posts must not slip past the cooldown.
+func TestPostCooldownParallel(t *testing.T) {
+	ta := newTestApp(t, func(a *app) { a.postLim = newLimiter(time.Minute, 1) })
+	ta.exec("INSERT INTO boards (slug, name) VALUES ('b', 'B')")
+	c := ta.client()
+	c.register("eve")
+	c.csrf()
+	var wg sync.WaitGroup
+	for range 50 {
+		wg.Go(func() { c.post("/b/b", "title", "spam spam", "body", "x") })
+	}
+	wg.Wait()
+	if n := ta.count("SELECT COUNT(*) FROM threads WHERE board_id = (SELECT id FROM boards WHERE slug = 'b')"); n != 1 {
+		t.Errorf("%d threads, want 1", n)
+	}
+}
+
+// A 20000-character post in a non-Latin script must fit the body cap.
+func TestLongNonLatinPost(t *testing.T) {
+	ta := newTestApp(t, nil)
+	c := ta.client()
+	c.register("ivan")
+	code, _ := c.post("/b/geral", "title", "russo", "body", strings.Repeat("д", 20000))
+	wantCode(t, code, 200, "long post")
+}
+
+// The daily backup must produce a database that opens and holds the data.
+func TestBackup(t *testing.T) {
+	ta := newTestApp(t, nil)
+	ta.exec("INSERT INTO users (name, pass_hash, created_at) VALUES ('zoe', x'00', 0)")
+	path := filepath.Join(ta.dir, "backup.db")
+	ctx := context.Background()
+	for range 2 { // overwriting yesterday's copy must work
+		if err := backupDB(ctx, ta.a.writer, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	var n int
+	if err := b.QueryRow("SELECT COUNT(*) FROM users WHERE name = 'zoe'").Scan(&n); err != nil || n != 1 {
+		t.Errorf("backup: %d users, %v", n, err)
+	}
+}
+
+// Unknown paths, wrong methods and the static folder get the app's own 404
+// page, never a default page or a directory listing.
+func TestNoDefaultPages(t *testing.T) {
+	ta := newTestApp(t, nil)
+	c := ta.client()
+	for _, p := range []string{"/nope", "/static/", "/static/nope.css", "/static/../go.mod", "/t/abc", "/t/-1", "/admin"} {
+		if code, body := c.get(p); code != 404 || !strings.Contains(body, "Voltar ao início") {
+			t.Errorf("GET %s: %d %s", p, code, body)
+		}
+	}
+	if code, body := c.send(http.MethodPut, "/b/x", nil); code != 404 || !strings.Contains(body, "Voltar ao início") {
+		t.Errorf("PUT: %d", code)
+	}
+	rec := httptest.NewRecorder()
+	ta.h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/static/style.css", nil))
+	res := rec.Result()
+	wantCode(t, res.StatusCode, 200, "style.css")
+	if ct := res.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/css") {
+		t.Errorf("Content-Type: %s", ct)
+	}
+	if res.Header.Get("Cache-Control") == "no-store" {
+		t.Error("static files may be cached")
+	}
+}
+
+// A body over the cap is refused with 413 before anything is stored.
+func TestBodyTooLarge(t *testing.T) {
+	ta := newTestApp(t, nil)
+	code, _ := ta.client().post("/register", "name", strings.Repeat("a", 300<<10))
+	wantCode(t, code, 413, "huge body")
+}
+
+// A new database has one section; once deleted, it does not come back.
+func TestSeedBoard(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "forum.db")
+	countBoards := func(q string) int {
+		db, err := openDB(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		var n int
+		if err := db.QueryRow(q).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("DELETE FROM boards"); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := countBoards("SELECT COUNT(*) FROM boards WHERE slug = 'geral'"); n != 1 {
+		t.Errorf("new database: %d 'geral' boards", n)
+	}
+	if n := countBoards("SELECT COUNT(*) FROM boards"); n != 0 {
+		t.Error("deleted section came back after restart")
+	}
+}
+
+// -make-admin creates the account with a working password, or promotes it.
+func TestMakeAdmin(t *testing.T) {
+	ta := newTestApp(t, noLimits)
+	ctx := context.Background()
+	pw, err := makeAdminPW(ctx, ta.a, "chefe")
+	if err != nil || len(pw) != 20 {
+		t.Fatalf("make-admin: %q %v", pw, err)
+	}
+	if code, body := ta.client().login("chefe", pw); code != 200 || !strings.Contains(body, "/admin") {
+		t.Errorf("new admin cannot log in: %d", code)
+	}
+	ta.client().register("bia")
+	if pw, err := makeAdminPW(ctx, ta.a, "bia"); pw != "" || err != nil {
+		t.Errorf("promote existing: %q %v", pw, err)
+	}
+	if _, err := makeAdminPW(ctx, ta.a, "x y"); err == nil {
+		t.Error("invalid name accepted")
+	}
+}
+
+// SUPERUSER/SUPERPASS create the admin once; an existing account is untouched.
+func TestSuperuserFromEnv(t *testing.T) {
+	ta := newTestApp(t, noLimits)
+	ensure := func(n, p string) (superuser, error) { return ensureSuperuser(context.Background(), ta.a, n, p) }
+	if su, err := ensure("", ""); su != suNotSet || err != nil {
+		t.Errorf("nothing set: %v %v", su, err)
+	}
+	for _, c := range [][2]string{{"chefe", ""}, {"x y", "senha-longa-1"}, {"chefe", "curta"}} {
+		if _, err := ensure(c[0], c[1]); err == nil {
+			t.Errorf("accepted %q", c)
+		}
+	}
+	if su, err := ensure("chefe", "senha-longa-1"); su != suCreated || err != nil {
+		t.Errorf("create: %v %v", su, err)
+	}
+	if su, _ := ensure("CHEFE", "outra-senha-2"); su != suExistsAdmin {
+		t.Errorf("existing account (any case) is ignored: %v", su)
+	}
+	ta.client().register("bia")
+	if su, _ := ensure("bia", "senha-longa-1"); su != suExistsMember {
+		t.Errorf("a member's account is neither changed nor promoted: %v", su)
+	}
+	if code, body := ta.client().login("chefe", "senha-longa-1"); code != 200 || !strings.Contains(body, "/admin") {
+		t.Errorf("superuser: %d", code)
+	}
+	code, _ := ta.client().login("chefe", "outra-senha-2")
+	wantCode(t, code, 401, "password changed by a second start")
+}
+
+// Admins can unban, reset passwords and delete accounts; other admins are safe.
+func TestAdminManagesUsers(t *testing.T) {
+	ta := newTestApp(t, noLimits)
+	pw, err := makeAdminPW(context.Background(), ta.a, "chefe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := ta.client()
+	admin.login("chefe", pw)
+	user := ta.client()
+	user.register("davi")
+	user.post("/b/geral", "title", "meu tópico", "body", "oi")
+	id := ta.count("SELECT id FROM users WHERE name = 'davi'")
+
+	if _, body := admin.get("/admin"); !strings.Contains(body, "davi") {
+		t.Error("user list does not show davi")
+	}
+
+	// Ban, then unban: the account can log in again.
+	admin.post("/admin/ban", "name", "davi")
+	admin.post(fmt.Sprintf("/admin/users/%d/unban", id))
+	code, _ := ta.client().login("davi", goodPW)
+	wantCode(t, code, 200, "unbanned user login")
+
+	// New password: shown to the admin, old sessions end, old password fails.
+	code, body := admin.post(fmt.Sprintf("/admin/users/%d/password", id))
+	const marker = "Nova senha de davi: "
+	i := strings.Index(body, marker)
+	if i < 0 {
+		t.Fatalf("reset password: %d %s", code, body)
+	}
+	newPW := body[i+len(marker) : i+len(marker)+20]
+	if _, body := user.get("/"); strings.Contains(body, "davi") {
+		t.Error("old session survived password reset")
+	}
+	code, _ = ta.client().login("davi", newPW)
+	wantCode(t, code, 200, "new password")
+	code, _ = ta.client().login("davi", goodPW)
+	wantCode(t, code, 401, "old password")
+
+	// Delete needs the checkbox, then removes the account and its content.
+	code, _ = admin.post(fmt.Sprintf("/admin/users/%d/delete", id))
+	wantCode(t, code, 400, "delete without confirm")
+	admin.post(fmt.Sprintf("/admin/users/%d/delete", id), "confirm", "yes")
+	if n := ta.count("SELECT COUNT(*) FROM users WHERE name = 'davi'") + ta.count("SELECT COUNT(*) FROM threads"); n != 0 {
+		t.Error("deleted account or its threads remain")
+	}
+
+	// Admin accounts cannot be deleted or reset through the site.
+	adminID := ta.count("SELECT id FROM users WHERE name = 'chefe'")
+	code, _ = admin.post(fmt.Sprintf("/admin/users/%d/delete", adminID), "confirm", "yes")
+	wantCode(t, code, 404, "delete admin")
+	code, _ = admin.post(fmt.Sprintf("/admin/users/%d/password", adminID))
+	wantCode(t, code, 404, "reset admin password")
+
+	// Regular users cannot use any of it.
+	other := ta.client()
+	other.register("eva")
+	code, _ = other.post(fmt.Sprintf("/admin/users/%d/delete", adminID), "confirm", "yes")
+	wantCode(t, code, 404, "member deletes admin")
+}
+
+func TestDates(t *testing.T) {
+	for ts, want := range map[int64]string{
+		0:             "1970-01-01 00:00 UTC",
+		951_782_400:   "2000-02-29 00:00 UTC",
+		1_700_000_000: "2023-11-14 22:13 UTC",
+	} {
+		if got := fmtDate(ts); got != want {
+			t.Errorf("fmtDate(%d) = %s, want %s", ts, got, want)
+		}
+	}
+}
+
+// startServer runs serve on ln until the test ends.
+func startServer(t *testing.T, ta *testApp, ln net.Listener, trustProxy bool) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, ln, trustProxy, ta.h) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// roundTrip sends raw bytes and returns all the server answered.
+func roundTrip(t *testing.T, network, addr, raw string) string {
+	t.Helper()
+	c, err := net.Dial(network, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.WriteString(c, raw); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(c)
+	return string(b)
+}
+
+const proxyHealthz = "PROXY TCP6 fc00:dead:beef:4dad::0:2a ::1 65535 42\r\n" +
+	"GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+
+// Through the real HTTP server: no Date header (clock-skew fingerprint), a
+// large form still arrives whole, and a PROXY line is not trusted on TCP.
+func TestRealServer(t *testing.T) {
+	ta := newTestApp(t, nil)
+	ln, trust, err := listen("127.0.0.1:0")
+	if err != nil || trust {
+		t.Fatalf("listen: %v (trust %v)", err, trust)
+	}
+	addr := ln.Addr().String()
+	startServer(t, ta, ln, trust)
+
+	body := "csrf=x&name=" + strings.Repeat("a", 100<<10)
+	res := roundTrip(t, "tcp", addr, fmt.Sprintf("POST /register HTTP/1.1\r\nHost: x\r\nConnection: close\r\n"+
+		"Cookie: csrf=%s\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s",
+		strings.Repeat("y", 64), len(body), body))
+	// The whole body was read and the (wrong) CSRF token checked.
+	if !strings.HasPrefix(res, "HTTP/1.1 403") {
+		t.Errorf("large form: %.200s", res)
+	}
+	if strings.Contains(strings.ToLower(res), "\r\ndate:") {
+		t.Errorf("Date header sent: %.400s", res)
+	}
+
+	// On TCP anyone could send a PROXY line with a made-up circuit: it is
+	// read as (bad) HTTP.
+	if res := roundTrip(t, "tcp", addr, proxyHealthz); !strings.HasPrefix(res, "HTTP/1.1 400") {
+		t.Errorf("PROXY trusted on TCP: %.200s", res)
+	}
+
+	if code := healthcheck(addr); code != 0 {
+		t.Errorf("healthcheck: %d", code)
+	}
+}
+
+// On the Unix socket, which only Tor reaches, the PROXY line is read and
+// taken off before the request; a broken one drops the connection.
+func TestProxyLineOnUnixSocket(t *testing.T) {
+	ta := newTestApp(t, nil)
+	path := filepath.Join(ta.dir, "forum.sock")
+	ln, trust, err := listen("unix:" + path)
+	if err != nil || !trust {
+		t.Fatalf("listen: %v (trust %v)", err, trust)
+	}
+	startServer(t, ta, ln, trust)
+
+	for _, c := range []struct{ sent, want string }{
+		{proxyHealthz, "HTTP/1.1 200"},
+		// The healthcheck sends no PROXY line.
+		{"GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", "HTTP/1.1 200"},
+		{"PROXY " + strings.Repeat("x", 200), ""},
+	} {
+		res := roundTrip(t, "unix", path, c.sent)
+		if !strings.HasPrefix(res, c.want) || (c.want == "" && res != "") {
+			t.Errorf("%q: %.200s", c.want, res)
+		}
+	}
+	if code := healthcheck("unix:" + path); code != 0 {
+		t.Errorf("healthcheck: %d", code)
+	}
+}
+
+// The circuit is the PROXY line's source address. If the parser took the
+// wrong word, every Tor visitor would share one login bucket.
+func TestProxyLineParsing(t *testing.T) {
+	read := func(s string) (string, error) { return readProxyLine(bufio.NewReader(strings.NewReader(s))) }
+	if c, err := read("PROXY TCP6 fc00:dead:beef:4dad::0:2a ::1 65535 42\r\nGET /"); c != "fc00:dead:beef:4dad::0:2a" || err != nil {
+		t.Errorf("TCP6: %q %v", c, err)
+	}
+	if c, err := read("GET / HTTP/1.1\r\n"); c != "" || err != nil {
+		t.Errorf("no PROXY line: %q %v", c, err)
+	}
+	if c, err := read("PROXY UNKNOWN\r\n"); c != "" || err != nil {
+		t.Errorf("UNKNOWN: %q %v", c, err)
+	}
+	if _, err := read("PROXY " + strings.Repeat("x", 200) + "\r\n"); err == nil {
+		t.Error("line past 107 bytes accepted")
+	}
+	if _, err := read("PROXY TCP6 a b 1 2\n"); err == nil {
+		t.Error("no CR accepted")
+	}
+}
+
+// Pages read through query_only connections: they cannot change data.
+func TestReadersCannotWrite(t *testing.T) {
+	ta := newTestApp(t, nil)
+	if _, err := ta.a.readers.Exec("DELETE FROM boards"); err == nil {
+		t.Error("reader deleted rows")
+	}
+	if n := ta.count("SELECT COUNT(*) FROM boards"); n != 1 {
+		t.Errorf("%d boards", n)
+	}
+}
+
+// Pages keep loading while the writer is busy.
+func TestReadsDoNotWaitForWriter(t *testing.T) {
+	ta := newTestApp(t, nil)
+	// Holds the only writer connection until the test ends.
+	tx, err := ta.a.writer.BeginTx(context.Background(), &sql.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	done := make(chan int, 1)
+	go func() { code, _ := ta.client().get("/"); done <- code }()
+	select {
+	case code := <-done:
+		wantCode(t, code, 200, "page while writer busy")
+	case <-time.After(5 * time.Second):
+		t.Fatal("page waited for the writer")
+	}
+}
+
+// The stylesheet URL changes with its content, so it can be cached for good.
+func TestStylesheetCached(t *testing.T) {
+	ta := newTestApp(t, nil)
+	_, page := ta.client().get("/")
+	href := fmt.Sprintf("/static/style.css?v=%d", cssVersion)
+	if !strings.Contains(page, href) {
+		t.Fatalf("no %s in page", href)
+	}
+	rec := httptest.NewRecorder()
+	ta.h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, href, nil))
+	wantCode(t, rec.Code, 200, "stylesheet")
+	if v := rec.Header().Get("Cache-Control"); v != "public, max-age=31536000, immutable" {
+		t.Errorf("Cache-Control: %s", v)
+	}
+}
+
+// A few posts in a row go through; past the burst the user waits for one
+// interval, and the wait shown is the real one.
+func TestLimiterBurst(t *testing.T) {
+	l := newLimiter(15*time.Second, 3)
+	for i := range 3 {
+		if !l.allow("u") {
+			t.Fatalf("burst refused at %d", i)
+		}
+	}
+	if wait, ok := l.take("u"); ok || wait <= 14*time.Second || wait > 15*time.Second {
+		t.Errorf("wait %v ok %v", wait, ok)
+	}
+	if !l.allow("v") {
+		t.Error("keys share a bucket")
+	}
+	// burst 1 is the old "once per interval".
+	one := newLimiter(time.Minute, 1)
+	if !one.allow("u") || one.allow("u") {
+		t.Error("burst 1")
+	}
+	off := newLimiter(0, 1)
+	for range 10 {
+		if !off.allow("u") {
+			t.Error("zero interval limited")
+		}
+	}
+}
+
+// Trying someone's name from one Tor circuit does not lock them out on
+// another: login limits follow the circuit, not the name.
+func TestLoginLimitPerCircuit(t *testing.T) {
+	// A long interval, so slow hashing in a busy test run cannot refill it.
+	ta := newTestApp(t, func(a *app) { a.loginLim = newLimiter(time.Minute, 1) })
+	ta.client().register("alice")
+	attacker := ta.clientOn("fc00:dead:beef:4dad::0:1")
+	code, _ := attacker.login("alice", "wrong-password")
+	wantCode(t, code, 401, "first try")
+	code, _ = attacker.login("alice", "wrong-password")
+	wantCode(t, code, 429, "same circuit again")
+	code, _ = ta.clientOn("fc00:dead:beef:4dad::0:2").login("alice", goodPW)
+	wantCode(t, code, 200, "alice on another circuit")
+}
+
+// Sign-ups: one per circuit for a while, then a site-wide cap.
+func TestRegisterLimitPerCircuit(t *testing.T) {
+	ta := newTestApp(t, nil)
+	a := ta.clientOn("c1")
+	a.register("ana")
+	code, _ := a.post("/register", "name", "ana2", "password", goodPW, "password2", goodPW)
+	wantCode(t, code, 429, "same circuit again")
+	ta.clientOn("c2").register("bruno")
+}
+
+// Sending "lock" twice (a double click over a slow link) keeps it locked.
+func TestLockIsNotAToggle(t *testing.T) {
+	ta := newTestApp(t, noLimits)
+	admin := ta.client()
+	admin.register("admin")
+	ta.exec("UPDATE users SET is_admin = 1 WHERE name = 'admin'")
+	admin.post("/b/geral", "title", "tópico", "body", "oi")
+	for range 2 {
+		admin.post("/admin/threads/1/lock", "locked", "1")
+	}
+	if ta.count("SELECT locked FROM threads WHERE id = 1") != 1 {
+		t.Error("second click unlocked it")
+	}
+	admin.post("/admin/threads/1/lock", "locked", "0")
+	if ta.count("SELECT locked FROM threads WHERE id = 1") != 0 {
+		t.Error("unlock")
+	}
+}
+
+// A session past its expiry no longer logs anyone in, and upkeep removes it.
+func TestSessionExpires(t *testing.T) {
+	ta := newTestApp(t, noLimits)
+	c := ta.client()
+	c.register("rui")
+	ta.exec("UPDATE sessions SET expires_at = 0")
+	if _, body := c.get("/"); strings.Contains(body, "rui") {
+		t.Error("expired session works")
+	}
+	if err := maintain(context.Background(), ta.a.writer, now()); err != nil {
+		t.Fatal(err)
+	}
+	if n := ta.count("SELECT COUNT(*) FROM sessions"); n != 0 {
+		t.Errorf("%d sessions left", n)
+	}
+}
+
+func TestPagerWindow(t *testing.T) {
+	show := func(page, pages int64) string {
+		var s []string
+		for _, n := range pageLinks(page, pages) {
+			if n == 0 {
+				s = append(s, "…")
+			} else {
+				s = append(s, fmt.Sprint(n))
+			}
+		}
+		return strings.Join(s, " ")
+	}
+	for _, c := range []struct {
+		page, pages int64
+		want        string
+	}{
+		{1, 1, "1"},
+		{1, 4, "1 2 3 4"},
+		{1, 400, "1 2 3 … 400"},
+		{200, 400, "1 … 198 199 200 201 202 … 400"},
+		{400, 400, "1 … 398 399 400"},
+	} {
+		if got := show(c.page, c.pages); got != c.want {
+			t.Errorf("pageLinks(%d, %d) = %s, want %s", c.page, c.pages, got, c.want)
+		}
+	}
+}
+
+// Many circuits cannot guess one account's password fast: the account's
+// wrong tries in a row are capped, and a right password clears them.
+func TestLoginLimitPerName(t *testing.T) {
+	ta := newTestApp(t, func(a *app) {
+		noLimits(a)
+		a.loginNameLim = newLimiter(time.Minute, 3)
+	})
+	ta.client().register("alice")
+	ta.client().register("bob")
+	on := func(n int) *client { return ta.clientOn(fmt.Sprintf("fc00:dead:beef:4dad::0:%d", n)) }
+	for n := range 3 {
+		code, _ := on(n).login("alice", "wrong-password")
+		wantCode(t, code, 401, "wrong try")
+	}
+	code, _ := on(9).login("alice", goodPW)
+	wantCode(t, code, 429, "4th try from a new circuit")
+
+	// bob: 2 wrong, then right; the count starts over.
+	for n := range 2 {
+		on(n).login("bob", "wrong-password")
+	}
+	code, _ = on(2).login("bob", goodPW)
+	wantCode(t, code, 200, "right password")
+	for n := range 3 {
+		code, _ := on(n).login("bob", "wrong-password")
+		wantCode(t, code, 401, "a right password did not clear the count")
+	}
+}
+
+// Accounts created by the Rust version ($2b$ bcrypt hashes) still log in.
+func TestBcrypt2bHashes(t *testing.T) {
+	ta := newTestApp(t, noLimits)
+	h, err := hashPassword(goodPW)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// $2a$ and $2b$ differ only in how other libraries treated long
+	// passwords; the hash itself is the same.
+	h2b := strings.Replace(string(h), "$2a$", "$2b$", 1)
+	if _, err := ta.a.writer.Exec("INSERT INTO users (name, pass_hash, created_at) VALUES ('velho', ?, 0)", []byte(h2b)); err != nil {
+		t.Fatal(err)
+	}
+	code, _ := ta.client().login("velho", goodPW)
+	wantCode(t, code, 200, "$2b$ login")
+}

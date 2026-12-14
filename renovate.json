@@ -6,10 +6,14 @@
     ":disableDependencyDashboard",
     ":semanticCommits"
   ],
-  "baseBranchPatterns": ["dev"],
+  "baseBranchPatterns": [
+    "dev"
+  ],
   "minimumReleaseAge": "7 days",
   "internalChecksFilter": "strict",
-  "schedule": ["before 6am on monday"],
+  "schedule": [
+    "before 6am on monday"
+  ],
   "prHourlyLimit": 0,
   "prConcurrentLimit": 10,
   "osvVulnerabilityAlerts": true,
@@ -17,59 +21,56 @@
   "lockFileMaintenance": {
     "enabled": true,
     "automerge": false,
-    "schedule": ["before 6am on monday"],
+    "schedule": [
+      "before 6am on monday"
+    ],
     "prBodyNotes": [
-      "Not merged automatically: `cargo update` may pull transitive crates released less than 7 days ago."
+      "Not merged automatically: it may pull dependencies released less than 7 days ago."
     ]
   },
-  "customManagers": [
-    {
-      "customType": "regex",
-      "description": "cargo-audit prebuilt binary downloaded by the CI audit job",
-      "managerFilePatterns": ["/^ci/tests\\.yml$/"],
-      "matchStrings": ["CARGO_AUDIT_VERSION: \"(?<currentValue>[^\"]+)\""],
-      "depNameTemplate": "cargo-audit",
-      "packageNameTemplate": "rustsec/rustsec",
-      "datasourceTemplate": "github-releases",
-      "extractVersionTemplate": "^cargo-audit/v(?<version>.+)$"
-    }
-  ],
   "packageRules": [
     {
-      "description": "Non-major updates (crates, pip): one weekly MR, merged into dev automatically once CI passes and the release is 7 days old",
-      "matchUpdateTypes": ["minor", "patch", "pin", "pinDigest", "digest"],
+      "description": "Non-major updates (Go modules, pip): one weekly MR, merged into dev automatically once CI passes and the release is 7 days old",
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "pinDigest",
+        "digest"
+      ],
       "groupName": "non-major dependencies",
       "groupSlug": "non-major",
       "automerge": true
     },
     {
       "description": "Docker images: Renovate often has no release date for them (Docker Hub refuses to list past 1000 tags without login; digest-only updates; gcr.io), so the 7-day wait cannot be enforced. One weekly MR into dev, merged by a person",
-      "matchDatasources": ["docker"],
+      "matchDatasources": [
+        "docker"
+      ],
       "minimumReleaseAgeBehaviour": "timestamp-optional",
       "groupName": "docker images",
       "groupSlug": "docker-images",
       "automerge": false
     },
     {
-      "description": "Keep the Rust toolchain (Dockerfile + CI image) in one MR",
-      "matchPackageNames": ["rust"],
-      "groupName": "rust toolchain",
-      "groupSlug": "rust-toolchain"
-    },
-    {
-      "description": "cargo-audit: Renovate cannot compute the new CARGO_AUDIT_SHA256, so a person finishes this MR",
-      "matchDepNames": ["cargo-audit"],
-      "groupName": null,
-      "automerge": false,
-      "prBodyNotes": [
-        "**Not merged automatically.** The `audit` job fails until `CARGO_AUDIT_SHA256` in `ci/tests.yml` matches the new release. Check the release on GitHub, then compute it with:\n\n```sh\nv={{{newVersion}}}; curl -sSL \"https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv$v/cargo-audit-x86_64-unknown-linux-musl-v$v.tgz\" | sha256sum\n```\n\nand push the new hash to this branch."
-      ]
+      "description": "Keep the Go toolchain (golang image in Dockerfile + CI, go directive in go.mod) in one MR",
+      "matchPackageNames": [
+        "golang",
+        "go"
+      ],
+      "groupName": "go toolchain",
+      "groupSlug": "go-toolchain"
     }
   ],
   "vulnerabilityAlerts": {
     "description": "Security fixes skip the 7-day wait and the weekly schedule, but are never merged automatically",
     "minimumReleaseAge": null,
     "automerge": false,
-    "labels": ["security"]
-  }
+    "labels": [
+      "security"
+    ]
+  },
+  "postUpdateOptions": [
+    "gomodTidy"
+  ]
 }

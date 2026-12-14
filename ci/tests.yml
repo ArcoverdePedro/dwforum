@@ -14,43 +14,44 @@
       when: never
     - when: on_success
 
-.rust:
+.go:
   extends: .tests
-  image: rust:1.100-alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915
+  image: golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1
   variables:
-    CARGO_HOME: $CI_PROJECT_DIR/.cargo
-
-# fmt, clippy, tests, shell scripts, forbidden files, external URLs.
-check:
-  extends: .rust
-  stage: test
+    GOPATH: $CI_PROJECT_DIR/.go
+    GOCACHE: $CI_PROJECT_DIR/.go/cache
   cache:
     key:
-      files: [Cargo.lock]
-    paths: [.cargo/registry, target]
+      files: [go.sum]
+    paths: [.go/pkg/mod, .go/cache]
+
+# gofmt, go vet, tests with the race detector, shell scripts, forbidden
+# files, external URLs.
+check:
+  extends: .go
+  stage: test
   script:
     # Not version-pinned (Alpine keeps only the current package); they only
-    # check, nothing from them ends up in the images.
-    - apk add --no-cache bash git shellcheck
-    - rustup component add rustfmt clippy
+    # check, nothing from them ends up in the images. gcc: -race needs cgo.
+    - apk add --no-cache bash git shellcheck gcc musl-dev
     - scripts/check.sh
 
-# Known vulnerabilities in the crates of Cargo.lock (RustSec database).
-audit:
-  extends: .rust
+# Static analysis, gosec included (.golangci.yml).
+lint:go:
+  extends: .tests
   stage: test
-  variables:
-    # Prebuilt release binary: compiling cargo-audit takes minutes. Renovate
-    # bumps the version in an MR that is NOT merged automatically: the job
-    # fails until CARGO_AUDIT_SHA256 is updated by hand (see the MR text).
-    CARGO_AUDIT_VERSION: "0.23.0"
-    CARGO_AUDIT_SHA256: 4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811
+  image: golangci/golangci-lint:v2.15.0-alpine@sha256:2ba875b990f1d8501ad4ec19be1ea0701e316ec3a4b764f7b129f62f01318bbf
   script:
-    - name="cargo-audit-x86_64-unknown-linux-musl-v$CARGO_AUDIT_VERSION"
-    - wget -qO /tmp/ca.tgz "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv$CARGO_AUDIT_VERSION/$name.tgz"
-    - echo "$CARGO_AUDIT_SHA256  /tmp/ca.tgz" | sha256sum -c -
-    - tar xzf /tmp/ca.tgz -C /tmp
-    - "/tmp/$name/cargo-audit audit"
+    - golangci-lint run ./...
+
+# Known vulnerabilities in the Go modules and the standard library that the
+# code actually calls (Go vulnerability database). The govulncheck version
+# is pinned in go.mod (tool directive), so Renovate updates it like any module.
+audit:
+  extends: .go
+  stage: test
+  script:
+    - go tool govulncheck ./...
 
 # Secrets anywhere in the history, not only in the last commit.
 gitleaks:
@@ -76,8 +77,8 @@ lint:ci:
     - check-jsonschema --builtin-schema vendor.gitlab-ci --data-transform gitlab-ci .gitlab-ci.yml ci/*.yml
 
 # The whole stack built from scratch and exercised (scripts/stack-test.sh).
-# The images it built are kept for the Trivy jobs: Rust is compiled in
-# release mode once per pipeline, and nothing goes to the registry.
+# The images it built are kept for the Trivy jobs: the forum is compiled
+# once per pipeline, and nothing goes to the registry.
 stack:
   extends: .tests
   stage: test

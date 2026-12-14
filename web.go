@@ -1,0 +1,832 @@
+package main
+
+// Routes, handlers and pages.
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"embed"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"html/template"
+	"log"
+	"net/http"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+//go:embed templates/*.html
+var templateFS embed.FS
+
+//go:embed static/style.css
+var css []byte
+
+// cssVersion changes whenever style.css does (FNV-1a), so pages link to
+// /static/style.css?v=<it> and browsers may keep the file for good: over
+// Tor every saved round trip is a noticeably faster page.
+var cssVersion = func() uint64 {
+	h := fnv.New64a()
+	_, _ = h.Write(css)
+	return h.Sum64()
+}()
+
+type config struct {
+	addr         string
+	dbPath       string
+	title        string
+	regOpen      bool
+	postCooldown time.Duration
+	postBurst    int
+}
+
+func env(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func envInt(key string, def int) int {
+	n, err := strconv.Atoi(env(key, strconv.Itoa(def)))
+	if err != nil || n < 0 {
+		return def
+	}
+	return n
+}
+
+func loadConfig() config {
+	return config{
+		addr:         env("FORUM_ADDR", ":8080"),
+		dbPath:       env("FORUM_DB", "/data/forum.db"),
+		title:        env("FORUM_TITLE", "Fórum"),
+		regOpen:      env("FORUM_REGISTRATION_OPEN", "true") == "true",
+		postCooldown: time.Duration(envInt("FORUM_POST_COOLDOWN", 15)) * time.Second,
+		postBurst:    envInt("FORUM_POST_BURST", 5),
+	}
+}
+
+type app struct {
+	cfg config
+	// SQLite allows one writer at a time: one connection does every write.
+	writer *sql.DB
+	// Pages are served from a small pool of read-only connections.
+	readers   *sql.DB
+	pages     map[string]*template.Template
+	dummyHash []byte
+	// Sign-ups per Tor circuit, then for the whole site: one visitor cannot
+	// use up the site-wide allowance alone.
+	regLim    *limiter
+	regAllLim *limiter
+	// Logins per Tor circuit (per name off Tor): one visitor cannot flood
+	// the login with tries.
+	loginLim *limiter
+	// Wrong passwords in a row per account name: 10, then one a minute; a
+	// right password clears it. Opening circuits is cheap, so without this
+	// an attacker with many circuits could guess one account's password as
+	// fast as the bcrypt slots allow. A member is held up only after 10
+	// wrong tries in a row, never by a single request.
+	loginNameLim *limiter
+	postLim      *limiter
+	// Caps how many bcrypt hashes run at once.
+	pwSlots chan struct{}
+}
+
+func newApp(cfg config) (*app, error) {
+	writer, err := openDB(cfg.dbPath) // first: it creates the schema
+	if err != nil {
+		return nil, err
+	}
+	readers, err := openReaders(cfg.dbPath, min(max(runtime.NumCPU(), 2), 8))
+	if err != nil {
+		_ = writer.Close()
+		return nil, err
+	}
+	pages, err := parsePages()
+	if err != nil {
+		return nil, err
+	}
+	dummy, err := hashPassword("dummy-password-for-timing")
+	if err != nil {
+		return nil, err
+	}
+	return &app{
+		cfg:          cfg,
+		writer:       writer,
+		readers:      readers,
+		pages:        pages,
+		dummyHash:    dummy,
+		regLim:       newLimiter(time.Minute, 1),
+		regAllLim:    newLimiter(10*time.Second, 30),
+		loginLim:     newLimiter(2*time.Second, 1),
+		loginNameLim: newLimiter(time.Minute, 10),
+		postLim:      newLimiter(cfg.postCooldown, cfg.postBurst),
+		pwSlots:      make(chan struct{}, 2),
+	}, nil
+}
+
+func (a *app) close() {
+	_ = a.readers.Close()
+	_ = a.writer.Close()
+}
+
+// ---- templates ----
+
+// pageLinks returns the page numbers the pager shows: the first, the last
+// and two on each side of the current one. 0 marks the pages left out
+// between them.
+func pageLinks(page, pages int64) []int64 {
+	var out []int64
+	for n := int64(1); n <= pages; n++ {
+		if n == 1 || n == pages || (n-page <= 2 && page-n <= 2) {
+			out = append(out, n)
+		} else if len(out) > 0 && out[len(out)-1] != 0 {
+			out = append(out, 0)
+		}
+	}
+	return out
+}
+
+func parsePages() (map[string]*template.Template, error) {
+	funcs := template.FuncMap{
+		"date":       fmtDate,
+		"pageLinks":  pageLinks,
+		"cssVersion": func() uint64 { return cssVersion },
+	}
+	base, err := template.New("layout.html").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/pager.html")
+	if err != nil {
+		return nil, err
+	}
+	pages := map[string]*template.Template{}
+	for _, n := range []string{"index", "board", "thread", "login", "register", "admin", "error"} {
+		b, err := base.Clone()
+		if err != nil {
+			return nil, err
+		}
+		if pages[n], err = b.ParseFS(templateFS, "templates/"+n+".html"); err != nil {
+			return nil, err
+		}
+	}
+	return pages, nil
+}
+
+// view is what the pages get: the common part (site name, visitor, CSRF
+// token) and the fields of the page being shown.
+type view struct {
+	Site    string
+	User    *User
+	CSRF    string
+	RegOpen bool
+
+	Boards  []Board
+	Board   *Board
+	Threads []ThreadRow
+	Thread  *ThreadRow
+	Posts   []Post
+	Users   []UserRow
+	Page    int64
+	Pages   int64
+	Base    string
+	Status  string
+	Message string
+}
+
+func (v *view) IsAdmin() bool { return v.User != nil && v.User.IsAdmin }
+
+func (a *app) render(w http.ResponseWriter, r *http.Request, status int, page string, v view) {
+	v.Site, v.User, v.CSRF, v.RegOpen = a.cfg.title, currentUser(r), csrfToken(r), a.cfg.regOpen
+	var buf bytes.Buffer
+	if err := a.pages[page].Execute(&buf, &v); err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = buf.WriteTo(w) // client went away; nothing left to do
+}
+
+func (a *app) fail(w http.ResponseWriter, r *http.Request, status int, msg string) {
+	a.render(w, r, status, "error", view{Status: strconv.Itoa(status), Message: msg})
+}
+
+// done shows the same "OK" page the admin sees after an action.
+func (a *app) done(w http.ResponseWriter, r *http.Request, msg string) {
+	a.render(w, r, http.StatusOK, "error", view{Status: "OK", Message: msg})
+}
+
+func (a *app) notFound(w http.ResponseWriter, r *http.Request) {
+	a.fail(w, r, http.StatusNotFound, "Página não encontrada.")
+}
+
+func (a *app) busy(w http.ResponseWriter, r *http.Request) {
+	a.fail(w, r, http.StatusTooManyRequests, "Servidor ocupado. Tente de novo em alguns segundos.")
+}
+
+// serverError logs the details and shows a bare 500.
+func (a *app) serverError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, context.Canceled) {
+		return // the visitor went away
+	}
+	log.Printf("error: %s %q: %v", r.Method, r.URL.Path, err) // #nosec G706 -- %q escapes newlines, so a path cannot forge log lines
+	http.Error(w, "erro interno", http.StatusInternalServerError)
+}
+
+func redirect(w http.ResponseWriter, r *http.Request, to string) {
+	http.Redirect(w, r, to, http.StatusSeeOther)
+}
+
+func pageParam(r *http.Request) int64 {
+	p, err := strconv.ParseInt(r.URL.Query().Get("p"), 10, 64)
+	if err != nil || p < 1 {
+		return 1
+	}
+	return p
+}
+
+func pageCount(total int64) int64 {
+	if total <= 0 {
+		return 1
+	}
+	return (total + perPage - 1) / perPage
+}
+
+// cleanText trims, normalizes newlines and checks the length in characters.
+func cleanText(s string, minLen, maxLen int) (string, bool) {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
+	n := utf8.RuneCountInString(s)
+	return s, utf8.ValidString(s) && n >= minLen && n <= maxLen
+}
+
+const nameRule = "use 3 to 24 of A-Z a-z 0-9 _ -"
+
+// validName: 3 to 24 of A-Z a-z 0-9 _ -
+func validName(s string) bool {
+	if len(s) < 3 || len(s) > 24 {
+		return false
+	}
+	for _, c := range []byte(s) {
+		if !isLower(c) && !isUpper(c) && !isDigit(c) && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func isLower(c byte) bool { return 'a' <= c && c <= 'z' }
+func isUpper(c byte) bool { return 'A' <= c && c <= 'Z' }
+func isDigit(c byte) bool { return '0' <= c && c <= '9' }
+
+// validPassword: 10 to 72 bytes, since bcrypt ignores anything past 72.
+func validPassword(s string) bool { return len(s) >= 10 && len(s) <= 72 }
+
+func validSlug(s string) bool {
+	if len(s) < 1 || len(s) > 32 {
+		return false
+	}
+	for _, c := range []byte(s) {
+		if !isLower(c) && !isDigit(c) && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func isUniqueViolation(err error) bool { return err != nil && strings.Contains(err.Error(), "UNIQUE") }
+
+// ---- routes and middleware ----
+
+func (a *app) routes() http.Handler {
+	mux := http.NewServeMux()
+	// The app's own 404 everywhere: default error pages, directory listings
+	// and 405s would tell visitors what the server runs.
+	mux.HandleFunc("/", a.notFound)
+	mux.HandleFunc("GET /static/{file}", a.staticFile)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+
+	mux.HandleFunc("GET /{$}", a.index)
+	mux.HandleFunc("GET /b/{slug}", a.board)
+	mux.HandleFunc("POST /b/{slug}", a.newThread)
+	mux.HandleFunc("GET /t/{id}", a.withID(a.thread))
+	mux.HandleFunc("POST /t/{id}", a.withID(a.reply))
+	mux.HandleFunc("GET /register", a.registerForm)
+	mux.HandleFunc("POST /register", a.register)
+	mux.HandleFunc("GET /login", a.loginForm)
+	mux.HandleFunc("POST /login", a.login)
+	mux.HandleFunc("POST /logout", a.logout)
+
+	admin := func(p string, h http.HandlerFunc) { mux.HandleFunc(p, a.requireAdmin(h)) }
+	admin("GET /admin", a.adminPage)
+	admin("POST /admin/boards", a.adminCreateBoard)
+	admin("POST /admin/boards/{id}/delete", a.withID(a.adminDeleteBoard))
+	admin("POST /admin/posts/{id}/delete", a.withID(a.adminDeletePost))
+	admin("POST /admin/threads/{id}/lock", a.withID(a.adminSetLock))
+	admin("POST /admin/ban", a.adminBan)
+	admin("POST /admin/users/{id}/unban", a.withID(a.adminUnban))
+	admin("POST /admin/users/{id}/password", a.withID(a.adminResetPassword))
+	admin("POST /admin/users/{id}/delete", a.withID(a.adminDeleteUser))
+
+	// Everything that may set a header runs inside the timeout: on the way
+	// out, TimeoutHandler replaces headers set outside it with its own.
+	h := withCircuit(withCSRF(a.withUser(mux)))
+	return securityHeaders(http.TimeoutHandler(h, 60*time.Second, "tempo esgotado"))
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		// No JavaScript at all, no third-party resources, no framing.
+		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Permissions-Policy", "interest-cohort=(), camera=(), microphone=(), geolocation=()")
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		// Go adds a Date header by default. Its seconds-precise server clock
+		// lets an observer match clock skew against candidate servers.
+		h["Date"] = nil
+		if !strings.HasPrefix(r.URL.Path, "/static/") {
+			h.Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// withCircuit copies the circuit from the connection's PROXY line, read by
+// serve, into the request context.
+func withCircuit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if pc, ok := r.Context().Value(connKey).(*proxyConn); ok {
+			r = r.WithContext(context.WithValue(r.Context(), circuitKey, pc.circuit()))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (a *app) requireAdmin(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if u := currentUser(r); u == nil || !u.IsAdmin {
+			a.notFound(w, r)
+			return
+		}
+		h(w, r)
+	}
+}
+
+// withID passes the {id} path segment as a positive integer; anything else
+// is a 404.
+func (a *app) withID(h func(http.ResponseWriter, *http.Request, int64)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil || id <= 0 {
+			a.notFound(w, r)
+			return
+		}
+		h(w, r, id)
+	}
+}
+
+func (a *app) staticFile(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue("file") != "style.css" {
+		a.notFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	_, _ = w.Write(css)
+}
+
+// ---- public pages ----
+
+func (a *app) index(w http.ResponseWriter, r *http.Request) {
+	boards, err := listBoards(r.Context(), a.readers)
+	if err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	a.render(w, r, http.StatusOK, "index", view{Boards: boards})
+}
+
+func (a *app) board(w http.ResponseWriter, r *http.Request) {
+	page := pageParam(r)
+	b, err := boardBySlug(r.Context(), a.readers, r.PathValue("slug"))
+	if err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	if b == nil {
+		a.fail(w, r, http.StatusNotFound, "Seção não encontrada.")
+		return
+	}
+	threads, total, err := listThreads(r.Context(), a.readers, b.ID, page)
+	if err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	a.render(w, r, http.StatusOK, "board", view{
+		Board: b, Threads: threads, Page: page, Pages: pageCount(total), Base: "/b/" + b.Slug,
+	})
+}
+
+func (a *app) thread(w http.ResponseWriter, r *http.Request, id int64) {
+	page := pageParam(r)
+	// One read transaction: the thread, its board and its posts as of the
+	// same moment.
+	var (
+		v     = view{Page: page, Base: fmt.Sprintf("/t/%d", id)}
+		total int64
+	)
+	err := inTx(r.Context(), a.readers, func(tx *sql.Tx) (err error) {
+		ctx := r.Context()
+		if v.Thread, err = threadByID(ctx, tx, id); err != nil || v.Thread == nil {
+			return err
+		}
+		if v.Board, err = boardByID(ctx, tx, v.Thread.BoardID); err != nil || v.Board == nil {
+			return err
+		}
+		if total, err = countPosts(ctx, tx, id); err != nil {
+			return err
+		}
+		v.Posts, err = listPosts(ctx, tx, id, page)
+		return err
+	})
+	if err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	if v.Thread == nil || v.Board == nil {
+		a.fail(w, r, http.StatusNotFound, "Tópico não encontrado.")
+		return
+	}
+	v.Pages = pageCount(total)
+	a.render(w, r, http.StatusOK, "thread", v)
+}
+
+// ---- posting ----
+
+// cooldown limits how fast one account posts: a few posts in a row are fine
+// (a normal conversation never notices), a steady flood is not. It answers
+// the request and returns false when the user must wait.
+// shortcut: in memory, so the limit resets when the app restarts.
+func (a *app) cooldown(w http.ResponseWriter, r *http.Request, u *User) bool {
+	if u.IsAdmin {
+		return true
+	}
+	wait, ok := a.postLim.take(strconv.FormatInt(u.ID, 10))
+	if ok {
+		return true
+	}
+	secs := (wait + time.Second - 1) / time.Second // round up
+	a.fail(w, r, http.StatusTooManyRequests,
+		fmt.Sprintf("Muitas mensagens seguidas. Aguarde %d segundos para postar de novo.", secs))
+	return false
+}
+
+func (a *app) newThread(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	if u == nil {
+		redirect(w, r, "/login")
+		return
+	}
+	b, err := boardBySlug(r.Context(), a.readers, r.PathValue("slug"))
+	if err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	if b == nil {
+		a.fail(w, r, http.StatusNotFound, "Seção não encontrada.")
+		return
+	}
+	title, ok1 := cleanText(r.PostForm.Get("title"), 3, 120)
+	body, ok2 := cleanText(r.PostForm.Get("body"), 1, 20000)
+	if !ok1 || !ok2 {
+		a.fail(w, r, http.StatusBadRequest, "Título deve ter de 3 a 120 caracteres e a mensagem de 1 a 20000.")
+		return
+	}
+	if !a.cooldown(w, r, u) {
+		return
+	}
+	id, err := createThread(r.Context(), a.writer, b.ID, u.ID, title, body)
+	if err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	redirect(w, r, fmt.Sprintf("/t/%d", id))
+}
+
+func (a *app) reply(w http.ResponseWriter, r *http.Request, id int64) {
+	u := currentUser(r)
+	if u == nil {
+		redirect(w, r, "/login")
+		return
+	}
+	t, err := threadByID(r.Context(), a.readers, id)
+	if err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	if t == nil {
+		a.fail(w, r, http.StatusNotFound, "Tópico não encontrado.")
+		return
+	}
+	if t.Locked && !u.IsAdmin {
+		a.fail(w, r, http.StatusForbidden, "Este tópico está trancado.")
+		return
+	}
+	body, ok := cleanText(r.PostForm.Get("body"), 1, 20000)
+	if !ok {
+		a.fail(w, r, http.StatusBadRequest, "A mensagem deve ter de 1 a 20000 caracteres.")
+		return
+	}
+	if !a.cooldown(w, r, u) {
+		return
+	}
+	postID, total, err := createPost(r.Context(), a.writer, id, u.ID, body)
+	if err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	redirect(w, r, fmt.Sprintf("/t/%d?p=%d#p%d", id, pageCount(total), postID))
+}
+
+// ---- accounts ----
+
+func (a *app) registerForm(w http.ResponseWriter, r *http.Request) {
+	if !a.cfg.regOpen {
+		a.fail(w, r, http.StatusForbidden, "Cadastros estão fechados.")
+		return
+	}
+	a.render(w, r, http.StatusOK, "register", view{})
+}
+
+func (a *app) register(w http.ResponseWriter, r *http.Request) {
+	if !a.cfg.regOpen {
+		a.fail(w, r, http.StatusForbidden, "Cadastros estão fechados.")
+		return
+	}
+	name := strings.TrimSpace(r.PostForm.Get("name"))
+	pw := r.PostForm.Get("password")
+	if !validName(name) {
+		a.fail(w, r, http.StatusBadRequest, "Nome deve ter de 3 a 24 caracteres: letras, números, _ ou -.")
+		return
+	}
+	if !validPassword(pw) {
+		a.fail(w, r, http.StatusBadRequest, "Senha deve ter de 10 a 72 bytes.")
+		return
+	}
+	if pw != r.PostForm.Get("password2") {
+		a.fail(w, r, http.StatusBadRequest, "As senhas não conferem.")
+		return
+	}
+	// Per circuit first, so one visitor never spends the site-wide allowance.
+	c := circuit(r)
+	if c == "" {
+		c = "local"
+	}
+	if !a.regLim.allow(c) || !a.regAllLim.allow("all") {
+		a.fail(w, r, http.StatusTooManyRequests, "Muitos cadastros agora. Tente de novo em alguns segundos.")
+		return
+	}
+	var (
+		hash []byte
+		herr error
+	)
+	if err := a.bcrypt(r.Context(), func() { hash, herr = hashPassword(pw) }); err != nil {
+		a.busy(w, r)
+		return
+	}
+	if herr != nil {
+		a.serverError(w, r, herr)
+		return
+	}
+	id, err := createUser(r.Context(), a.writer, name, hash, false)
+	if isUniqueViolation(err) {
+		a.fail(w, r, http.StatusConflict, "Esse nome já está em uso.")
+		return
+	}
+	if err == nil {
+		err = a.startSession(w, r, id)
+	}
+	if err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	redirect(w, r, "/")
+}
+
+func (a *app) loginForm(w http.ResponseWriter, r *http.Request) {
+	a.render(w, r, http.StatusOK, "login", view{})
+}
+
+func (a *app) login(w http.ResponseWriter, r *http.Request) {
+	bad := func() { a.fail(w, r, http.StatusUnauthorized, "Nome ou senha incorretos.") }
+	name := strings.TrimSpace(r.PostForm.Get("name"))
+	pw := r.PostForm.Get("password")
+	// No account can have any other name; checking first also keeps the
+	// limiter's keys short, so huge random names cannot fill memory.
+	if !validName(name) {
+		bad()
+		return
+	}
+	nameKey := strings.ToLower(name)
+	key := circuit(r)
+	if key == "" {
+		key = nameKey
+	}
+	if !a.loginLim.allow(key) {
+		a.fail(w, r, http.StatusTooManyRequests, "Muitas tentativas. Aguarde alguns segundos.")
+		return
+	}
+	if !validPassword(pw) {
+		bad() // no account has such a password
+		return
+	}
+	// Taken before the hash, not after a failure: parallel guesses cannot
+	// all pass a check that has not counted the others yet.
+	if !a.loginNameLim.allow(nameKey) {
+		a.fail(w, r, http.StatusTooManyRequests, "Muitas senhas erradas para esta conta. Aguarde um minuto.")
+		return
+	}
+	id, hash, banned, found, err := loginRow(r.Context(), a.readers, name)
+	if err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	// Verify in roughly constant time whether or not the user exists, so
+	// response timing does not reveal registered names.
+	ok := false
+	if err := a.bcrypt(r.Context(), func() {
+		if !found {
+			verifyPassword(pw, a.dummyHash)
+			return
+		}
+		ok = verifyPassword(pw, hash) && !banned
+	}); err != nil {
+		a.busy(w, r)
+		return
+	}
+	if !ok {
+		bad()
+		return
+	}
+	a.loginNameLim.reset(nameKey)
+	if err := a.startSession(w, r, id); err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	redirect(w, r, "/")
+}
+
+func (a *app) logout(w http.ResponseWriter, r *http.Request) {
+	if tok := cookie(r, "sid"); tok != "" {
+		if err := deleteSession(r.Context(), a.writer, hashToken(tok)); err != nil {
+			a.serverError(w, r, err)
+			return
+		}
+	}
+	setCookie(w, "sid", "", -1)
+	redirect(w, r, "/")
+}
+
+// ---- moderation ----
+
+func (a *app) adminPage(w http.ResponseWriter, r *http.Request) {
+	page := pageParam(r)
+	boards, err := listBoards(r.Context(), a.readers)
+	if err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	users, total, err := listUsers(r.Context(), a.readers, page)
+	if err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	a.render(w, r, http.StatusOK, "admin", view{
+		Boards: boards, Users: users, Page: page, Pages: pageCount(total), Base: "/admin",
+	})
+}
+
+func (a *app) adminCreateBoard(w http.ResponseWriter, r *http.Request) {
+	slug := strings.TrimSpace(r.PostForm.Get("slug"))
+	name, ok1 := cleanText(r.PostForm.Get("name"), 1, 60)
+	desc, ok2 := cleanText(r.PostForm.Get("description"), 0, 200)
+	if !validSlug(slug) || !ok1 || !ok2 {
+		a.fail(w, r, http.StatusBadRequest, "Slug: a-z, 0-9 e -, até 32. Nome até 60. Descrição até 200.")
+		return
+	}
+	err := createBoard(r.Context(), a.writer, slug, name, desc)
+	switch {
+	case isUniqueViolation(err):
+		a.fail(w, r, http.StatusConflict, "Já existe uma seção com esse slug.")
+	case err != nil:
+		a.serverError(w, r, err)
+	default:
+		redirect(w, r, "/admin")
+	}
+}
+
+func (a *app) adminDeleteBoard(w http.ResponseWriter, r *http.Request, id int64) {
+	if r.PostForm.Get("confirm") != "yes" {
+		a.fail(w, r, http.StatusBadRequest, "Marque a confirmação para apagar a seção.")
+		return
+	}
+	if err := deleteBoard(r.Context(), a.writer, id); err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	redirect(w, r, "/admin")
+}
+
+func (a *app) adminDeletePost(w http.ResponseWriter, r *http.Request, id int64) {
+	threadID, gone, found, err := deletePost(r.Context(), a.writer, id)
+	switch {
+	case err != nil:
+		a.serverError(w, r, err)
+	case !found:
+		a.fail(w, r, http.StatusNotFound, "Post não encontrado.")
+	case gone:
+		redirect(w, r, "/")
+	default:
+		redirect(w, r, fmt.Sprintf("/t/%d", threadID))
+	}
+}
+
+// adminSetLock sets the state the button asked for, not a toggle: a click
+// sent twice over a slow Tor link leaves the thread as the admin wanted.
+func (a *app) adminSetLock(w http.ResponseWriter, r *http.Request, id int64) {
+	if err := setLocked(r.Context(), a.writer, id, r.PostForm.Get("locked") == "1"); err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	redirect(w, r, fmt.Sprintf("/t/%d", id))
+}
+
+func (a *app) adminBan(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.PostForm.Get("name"))
+	found, err := banUser(r.Context(), a.writer, name, r.PostForm.Get("purge") == "yes")
+	switch {
+	case err != nil:
+		a.serverError(w, r, err)
+	case !found:
+		a.fail(w, r, http.StatusNotFound, "Usuário não encontrado (ou é admin).")
+	default:
+		a.done(w, r, fmt.Sprintf("Usuário %s banido.", name))
+	}
+}
+
+func (a *app) adminUnban(w http.ResponseWriter, r *http.Request, id int64) {
+	if err := unbanUser(r.Context(), a.writer, id); err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	redirect(w, r, "/admin")
+}
+
+// adminResetPassword gives the user a new random password, shown once to
+// the admin, who passes it on. There is no e-mail to recover accounts.
+func (a *app) adminResetPassword(w http.ResponseWriter, r *http.Request, id int64) {
+	pw := randToken()[:20]
+	var (
+		hash []byte
+		herr error
+	)
+	if err := a.bcrypt(r.Context(), func() { hash, herr = hashPassword(pw) }); err != nil {
+		a.busy(w, r)
+		return
+	}
+	if herr != nil {
+		a.serverError(w, r, herr)
+		return
+	}
+	name, err := setPassword(r.Context(), a.writer, id, hash)
+	switch {
+	case err != nil:
+		a.serverError(w, r, err)
+	case name == "":
+		a.fail(w, r, http.StatusNotFound, "Usuário não encontrado (ou é admin).")
+	default:
+		a.done(w, r, fmt.Sprintf("Nova senha de %s: %s (anote agora: ela não aparece de novo)", name, pw))
+	}
+}
+
+func (a *app) adminDeleteUser(w http.ResponseWriter, r *http.Request, id int64) {
+	if r.PostForm.Get("confirm") != "yes" {
+		a.fail(w, r, http.StatusBadRequest, "Marque a confirmação para apagar a conta.")
+		return
+	}
+	found, err := deleteUser(r.Context(), a.writer, id)
+	switch {
+	case err != nil:
+		a.serverError(w, r, err)
+	case !found:
+		a.fail(w, r, http.StatusNotFound, "Usuário não encontrado (ou é admin).")
+	default:
+		redirect(w, r, "/admin")
+	}
+}

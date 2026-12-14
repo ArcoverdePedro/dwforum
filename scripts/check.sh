@@ -38,12 +38,21 @@ if have shellcheck "shellcheck"; then
   shellcheck "${scripts[@]}"
 fi
 
-if have cargo "cargo fmt, clippy and tests"; then
-  echo "--- cargo fmt"
-  cargo fmt --check
-  echo "--- cargo clippy"
-  cargo clippy --quiet --locked --all-targets -- -D warnings
-  echo "--- cargo test"
-  cargo test --quiet --locked
+if have go "gofmt, go vet and tests"; then
+  echo "--- gofmt"
+  unformatted=$(gofmt -l .)
+  [ -z "$unformatted" ] || fail "not gofmt-formatted: $unformatted"
+  echo "--- go vet"
+  go vet ./...
+  echo "--- go test -race"
+  # -race needs cgo (a C compiler).
+  CGO_ENABLED=1 go test -race -count=1 ./...
+fi
+# CI runs golangci-lint in its own job (lint:go), with its own image.
+if command -v golangci-lint >/dev/null; then
+  echo "--- golangci-lint"
+  golangci-lint run ./...
+elif [ "${CI:-}" != true ]; then
+  echo "check: golangci-lint not installed, skipping it" >&2
 fi
 echo "check: ok"

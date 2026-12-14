@@ -1,4 +1,17 @@
+# Secrets and data
 .env
 *.db
 *.db-*
-/target
+
+# Build output
+/forum
+
+# Caches the CI jobs keep inside the project (GOPATH, Trivy, Renovate) and
+# the images scripts/stack-test.sh saves, in case they are run locally
+/.go/
+/.trivycache/
+/.renovate/
+/images/
+
+# Left over from the Rust version
+/target/
