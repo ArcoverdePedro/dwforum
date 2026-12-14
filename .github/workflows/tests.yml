@@ -22,7 +22,8 @@ concurrency:
 
 jobs:
   # gofmt, go vet, tests with the race detector, golangci-lint, shell
-  # scripts, forbidden files, external URLs.
+  # scripts, forbidden files, external URLs; then known vulnerabilities and
+  # the CI config. One job: each job is billed by the whole minute.
   check:
     runs-on: ubuntu-24.04
     steps:
@@ -44,22 +45,15 @@ jobs:
       - run: command -v shellcheck || { sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck; }
       # CI=true: a missing tool fails instead of being skipped.
       - run: scripts/check.sh
-
-  # Known vulnerabilities in the Go modules and the standard library that the
-  # code actually calls. govulncheck's version is pinned in go.mod (tool).
-  audit:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: go
-        run: echo "version=$(sed -n 's/^FROM golang:\([0-9.]*\)-.*/\1/p' Dockerfile)" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ steps.go.outputs.version }}
-          cache-dependency-path: go.sum
+      # Known vulnerabilities in the Go modules and the standard library that
+      # the code actually calls. govulncheck's version is pinned in go.mod.
       - run: go tool govulncheck ./...
+      # The workflows and dependabot.yml against their schemas.
+      - run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install --quiet --disable-pip-version-check -r ci/lint-requirements.txt
+          /tmp/venv/bin/check-jsonschema --builtin-schema vendor.github-workflows .github/workflows/*.yml
+          /tmp/venv/bin/check-jsonschema --builtin-schema vendor.dependabot .github/dependabot.yml
 
   # Secrets in git: the new commits of a PR or push, the whole history when
   # started by hand or by dev-flow (weekly retest of dev).
@@ -77,19 +71,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GITLEAKS_ENABLE_COMMENTS: "false"
-
-  # The workflows and dependabot.yml against their schemas.
-  lint-config:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: |
-          python3 -m venv /tmp/venv
-          /tmp/venv/bin/pip install --quiet --disable-pip-version-check -r ci/lint-requirements.txt
-          /tmp/venv/bin/check-jsonschema --builtin-schema vendor.github-workflows .github/workflows/*.yml
-          /tmp/venv/bin/check-jsonschema --builtin-schema vendor.dependabot .github/dependabot.yml
 
   # The whole stack built from scratch and exercised (scripts/stack-test.sh).
   # The images it built go to the Trivy jobs as an artifact; nothing goes to

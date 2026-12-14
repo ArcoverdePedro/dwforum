@@ -5,8 +5,11 @@ package main
 
 import (
 	"bufio"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -148,7 +152,7 @@ func (c *client) csrf() string {
 		tok = c.jar["csrf"]
 		c.mu.Unlock()
 	}
-	return tok
+	return maskToken(tok) // as a page would carry it
 }
 
 // post sends fields (name, value, name, value...) with the CSRF token,
@@ -274,8 +278,16 @@ func TestSecurityHeaders(t *testing.T) {
 	if v := h.Get("Referrer-Policy"); v != "no-referrer" {
 		t.Errorf("Referrer-Policy: %s", v)
 	}
-	if v := h.Get("Cache-Control"); v != "no-store" {
-		t.Errorf("Cache-Control: %s", v)
+	if v := h.Get("Cache-Control"); v != "private, no-cache" {
+		t.Errorf("page Cache-Control: %s", v)
+	}
+	// POST results (one shows a new password) and plain text are never stored.
+	code, _ := ta.client().send(http.MethodPost, "/login", url.Values{"csrf": {"x"}})
+	wantCode(t, code, 403, "bad CSRF")
+	rec = httptest.NewRecorder()
+	ta.h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("csrf=x")))
+	if v := rec.Header().Get("Cache-Control"); v != "no-store" {
+		t.Errorf("POST Cache-Control: %s", v)
 	}
 	for _, name := range []string{"Server", "X-Powered-By"} {
 		if _, ok := h[name]; ok {
@@ -390,7 +402,7 @@ func TestBackup(t *testing.T) {
 func TestNoDefaultPages(t *testing.T) {
 	ta := newTestApp(t, nil)
 	c := ta.client()
-	for _, p := range []string{"/nope", "/static/", "/static/nope.css", "/static/../go.mod", "/t/abc", "/t/-1", "/admin"} {
+	for _, p := range []string{"/nope", "/static/", "/static/style.css", "/static/../go.mod", "/t/abc", "/t/-1", "/admin"} {
 		if code, body := c.get(p); code != 404 || !strings.Contains(body, "Voltar ao início") {
 			t.Errorf("GET %s: %d %s", p, code, body)
 		}
@@ -404,16 +416,6 @@ func TestNoDefaultPages(t *testing.T) {
 	ta.h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/static/../go.mod", nil))
 	if rec.Code != 404 || !strings.Contains(rec.Body.String(), "Voltar ao início") {
 		t.Errorf("unclean path: %d %s", rec.Code, rec.Body.String())
-	}
-	rec = httptest.NewRecorder()
-	ta.h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/static/style.css", nil))
-	res := rec.Result()
-	wantCode(t, res.StatusCode, 200, "style.css")
-	if ct := res.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/css") {
-		t.Errorf("Content-Type: %s", ct)
-	}
-	if res.Header.Get("Cache-Control") == "no-store" {
-		t.Error("static files may be cached")
 	}
 }
 
@@ -723,19 +725,91 @@ func TestReadsDoNotWaitForWriter(t *testing.T) {
 	}
 }
 
-// The stylesheet URL changes with its content, so it can be cached for good.
-func TestStylesheetCached(t *testing.T) {
+// The stylesheet is inside the page, and the CSP allows exactly it: its
+// hash must match what the browser sees between the tags.
+func TestStylesheetInline(t *testing.T) {
 	ta := newTestApp(t, nil)
-	_, page := ta.client().get("/")
-	href := fmt.Sprintf("/static/style.css?v=%d", cssVersion)
-	if !strings.Contains(page, href) {
-		t.Fatalf("no %s in page", href)
-	}
 	rec := httptest.NewRecorder()
-	ta.h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, href, nil))
-	wantCode(t, rec.Code, 200, "stylesheet")
-	if v := rec.Header().Get("Cache-Control"); v != "public, max-age=31536000, immutable" {
-		t.Errorf("Cache-Control: %s", v)
+	ta.h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	_, rest, _ := strings.Cut(rec.Body.String(), "<style>")
+	style, _, ok := strings.Cut(rest, "</style>")
+	if !ok || !strings.Contains(style, "body") {
+		t.Fatalf("no stylesheet in page")
+	}
+	sum := sha256.Sum256([]byte(style))
+	want := "style-src 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+	if got := rec.Header().Get("Content-Security-Policy"); !strings.Contains(got, want) {
+		t.Errorf("CSP %q lacks %q", got, want)
+	}
+}
+
+// Pages go gzipped to browsers that ask, and a reload of an unchanged page
+// gets an empty 304.
+func TestGzipAndETag(t *testing.T) {
+	ta := newTestApp(t, nil)
+	get := func(hdr ...string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		for i := 0; i+1 < len(hdr); i += 2 {
+			req.Header.Set(hdr[i], hdr[i+1])
+		}
+		rec := httptest.NewRecorder()
+		ta.h.ServeHTTP(rec, req)
+		return rec
+	}
+	plain := get()
+	if plain.Header().Get("Content-Encoding") != "" || !strings.Contains(plain.Body.String(), "</html>") {
+		t.Fatalf("plain page: %q", plain.Header().Get("Content-Encoding"))
+	}
+	gz := get("Accept-Encoding", "br, gzip")
+	if gz.Header().Get("Content-Encoding") != "gzip" || gz.Header().Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("gzip headers: %v", gz.Header())
+	}
+	zr, err := gzip.NewReader(gz.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := io.ReadAll(zr)
+	if err != nil || !strings.Contains(string(page), "</html>") {
+		t.Fatalf("gunzip: %v", err)
+	}
+	if no := get("Accept-Encoding", "gzip;q=0"); no.Header().Get("Content-Encoding") != "" {
+		t.Error("gzip sent despite q=0")
+	}
+	tag := plain.Header().Get("ETag")
+	if tag == "" || gz.Header().Get("ETag") != tag {
+		t.Fatalf("ETag %q, gzipped %q", tag, gz.Header().Get("ETag"))
+	}
+	again := get("If-None-Match", tag)
+	if again.Code != http.StatusNotModified || again.Body.Len() != 0 {
+		t.Errorf("reload: %d, %d bytes", again.Code, again.Body.Len())
+	}
+	if other := get("If-None-Match", `W/"other"`); other.Code != 200 {
+		t.Errorf("other tag: %d", other.Code)
+	}
+}
+
+// The token in pages changes every time, yet each one is accepted; the
+// bare cookie value is not a valid form token.
+func TestCSRFMasked(t *testing.T) {
+	ta := newTestApp(t, nil)
+	c := ta.client()
+	_, p1 := c.get("/login")
+	_, p2 := c.get("/login")
+	field := regexp.MustCompile(`name="csrf" value="([0-9a-f]{128})"`)
+	m1, m2 := field.FindStringSubmatch(p1), field.FindStringSubmatch(p2)
+	if m1 == nil || m2 == nil || m1[1] == m2[1] {
+		t.Fatalf("masked tokens: %v %v", m1, m2)
+	}
+	for _, tok := range []string{m1[1], m2[1]} {
+		if code, _ := c.post("/login", "csrf", tok, "name", "x", "password", "y"); code == 403 {
+			t.Errorf("masked token %s refused", tok[:8])
+		}
+	}
+	c.mu.Lock()
+	raw := c.jar["csrf"]
+	c.mu.Unlock()
+	if code, _ := c.post("/login", "csrf", raw, "name", "x", "password", "y"); code != 403 {
+		t.Errorf("bare cookie value accepted: %d", code)
 	}
 }
 
@@ -914,7 +988,7 @@ func TestCircuitReachesLimits(t *testing.T) {
 	startServer(t, ta, ln, trust)
 	tok := strings.Repeat("a", 64)
 	register := func(circuit, name string) string {
-		body := url.Values{"csrf": {tok}, "name": {name}, "password": {goodPW}, "password2": {goodPW}}.Encode()
+		body := url.Values{"csrf": {maskToken(tok)}, "name": {name}, "password": {goodPW}, "password2": {goodPW}}.Encode()
 		return roundTrip(t, "unix", path, fmt.Sprintf("PROXY TCP6 %s ::1 65535 42\r\n"+
 			"POST /register HTTP/1.1\r\nHost: x\r\nConnection: close\r\nCookie: csrf=%s\r\n"+
 			"Content-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s",

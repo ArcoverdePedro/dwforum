@@ -12,6 +12,3 @@
 /.go/
 /.trivycache/
 /images/
-
-# Left over from the Rust version
-/target/

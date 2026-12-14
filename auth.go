@@ -39,6 +39,8 @@ func currentUser(r *http.Request) *User {
 	return u
 }
 
+// csrfToken is the request's CSRF token (the cookie's value); pages get it
+// through maskToken.
 func csrfToken(r *http.Request) string {
 	t, _ := r.Context().Value(csrfKey).(string)
 	return t
@@ -55,10 +57,42 @@ func circuit(r *http.Request) string {
 }
 
 // randToken returns 32 random bytes as 64 hex characters.
-func randToken() string {
+func randToken() string { return hex.EncodeToString(randBytes()) }
+
+func randBytes() []byte {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b) // never fails: it panics if the system source is broken
-	return hex.EncodeToString(b)
+	return b
+}
+
+// maskToken is the CSRF token as it goes in a page: a fresh random pad, then
+// the token XOR that pad. Every response carries a different string, so with
+// gzip on, response sizes cannot leak the token (BREACH: guessing a secret
+// from how well it compresses next to text an attacker posted).
+func maskToken(tok string) string {
+	t, _ := hex.DecodeString(tok)
+	pad := randBytes()
+	out := make([]byte, 64)
+	copy(out, pad)
+	subtle.XORBytes(out[32:], pad, t)
+	return hex.EncodeToString(out)
+}
+
+// unmaskToken returns the token inside a masked form value, or "".
+func unmaskToken(s string) string {
+	b, err := hex.DecodeString(s)
+	if err != nil || len(b) != 64 {
+		return ""
+	}
+	subtle.XORBytes(b[32:], b[:32], b[32:])
+	return hex.EncodeToString(b[32:])
+}
+
+// validToken: our own 64 lowercase hex characters. An uppercase one would
+// never match its unmasked twin, which comes back lowercase.
+func validToken(s string) bool {
+	b, err := hex.DecodeString(s)
+	return err == nil && len(b) == 32 && hex.EncodeToString(b) == s
 }
 
 func hashToken(t string) []byte {
@@ -107,7 +141,7 @@ func cookie(r *http.Request, name string) string {
 func withCSRF(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok := cookie(r, "csrf")
-		if len(tok) != 64 {
+		if !validToken(tok) {
 			tok = randToken()
 			setCookie(w, "csrf", tok, 0)
 		}
@@ -126,7 +160,7 @@ func withCSRF(next http.Handler) http.Handler {
 				// Lenient like a browser: a bad escape drops that pair only.
 				form, _ = url.ParseQuery(string(body))
 			}
-			if subtle.ConstantTimeCompare([]byte(form.Get("csrf")), []byte(tok)) != 1 {
+			if subtle.ConstantTimeCompare([]byte(unmaskToken(form.Get("csrf"))), []byte(tok)) != 1 {
 				http.Error(w, "token CSRF inválido — recarregue a página e tente de novo", http.StatusForbidden)
 				return
 			}

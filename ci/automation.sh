@@ -20,7 +20,13 @@ set -eu
 ISSUE_TITLE="Testes da branch dev falharam"
 RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/$GH_REPO/actions/runs/${RUN_ID:-$GITHUB_RUN_ID}"
 
-branch_sha() { gh api "repos/$GH_REPO/branches/$1" --jq .commit.sha 2>/dev/null || true; }
+# The branch's tip, or nothing if it does not exist. Only on success: on a
+# 404, gh prints the error body to stdout and skips --jq.
+branch_sha() {
+  if sha=$(gh api "repos/$GH_REPO/branches/$1" --jq .commit.sha 2>/dev/null); then
+    echo "$sha"
+  fi
+}
 
 # Number of the open failure issue, or nothing.
 open_issue() {
@@ -137,9 +143,13 @@ retest_dev() {
       echo "dev has the same files as main, which is tested on every merge"
       return 0
     fi
-    passed=$(gh run list --workflow tests.yml --branch dev --commit "$dev" --status success --json databaseId --jq length)
-    if [ "$passed" -gt 0 ]; then
-      echo "dev $dev already passed"
+    # A failed tip counts as tested too: it stays failed until dev changes,
+    # and testing it again every day would only repeat the issue comment.
+    # A cancelled run does not count.
+    tested=$(gh run list --workflow tests.yml --branch dev --commit "$dev" --json conclusion \
+      --jq '[.[] | select(.conclusion == "success" or .conclusion == "failure")] | length')
+    if [ "$tested" -gt 0 ]; then
+      echo "dev $dev was already tested"
       return 0
     fi
   fi
