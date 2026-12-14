@@ -1,32 +1,32 @@
-{% extends "layout.html" %}
-{% block title %}Admin — {{ c.site }}{% endblock %}
-{% block content %}
+{{define "title"}}Admin — {{.Site}}{{end}}
+{{define "content"}}
+{{$csrf := .CSRF}}
 <h1>Admin</h1>
 
 <h2>Seções</h2>
 <div class="scroll"><table>
   <thead><tr><th>Slug</th><th>Nome</th><th class="num">Tópicos</th><th></th></tr></thead>
   <tbody>
-  {% for b in boards %}
+  {{range .Boards}}
     <tr>
-      <td><a href="/b/{{ b.slug }}">{{ b.slug }}</a></td>
-      <td>{{ b.name }}</td>
-      <td class="num">{{ b.threads }}</td>
+      <td><a href="/b/{{.Slug}}">{{.Slug}}</a></td>
+      <td>{{.Name}}</td>
+      <td class="num">{{.Threads}}</td>
       <td>
-        <form method="post" action="/admin/boards/{{ b.id }}/delete" class="inline">
-          <input type="hidden" name="csrf" value="{{ c.csrf }}">
+        <form method="post" action="/admin/boards/{{.ID}}/delete" class="inline">
+          <input type="hidden" name="csrf" value="{{$csrf}}">
           <label class="inline"><input type="checkbox" name="confirm" value="yes"> confirmar</label>
           <button class="small danger">apagar</button>
         </form>
       </td>
     </tr>
-  {% endfor %}
+  {{end}}
   </tbody>
 </table></div>
 
 <h3>Nova seção</h3>
 <form method="post" action="/admin/boards" class="narrow card">
-  <input type="hidden" name="csrf" value="{{ c.csrf }}">
+  <input type="hidden" name="csrf" value="{{$csrf}}">
   <label>Slug (a-z, 0-9, -) <input name="slug" required maxlength="32" pattern="[a-z0-9\-]+"></label>
   <label>Nome <input name="name" required maxlength="60"></label>
   <label>Descrição <input name="description" maxlength="200"></label>
@@ -37,39 +37,39 @@
 <div class="scroll"><table>
   <thead><tr><th>Nome</th><th class="when hide-sm">Desde</th><th class="num">Posts</th><th>Ações</th></tr></thead>
   <tbody>
-  {% for u in users %}
+  {{range .Users}}
     <tr>
-      <td>{{ u.name }}{% if u.is_admin %} <small>(admin)</small>{% else if u.banned %} <small>(banido)</small>{% endif %}</td>
-      <td class="when hide-sm"><small>{{ u.created() }}</small></td>
-      <td class="num">{{ u.posts }}</td>
+      <td>{{.Name}}{{if .IsAdmin}} <small>(admin)</small>{{else if .Banned}} <small>(banido)</small>{{end}}</td>
+      <td class="when hide-sm"><small>{{date .CreatedAt}}</small></td>
+      <td class="num">{{.Posts}}</td>
       <td><div class="actions">
-      {% if !u.is_admin %}
-        {% if u.banned %}
-        <form method="post" action="/admin/users/{{ u.id }}/unban" class="inline">
-          <input type="hidden" name="csrf" value="{{ c.csrf }}">
+      {{if not .IsAdmin}}
+        {{if .Banned}}
+        <form method="post" action="/admin/users/{{.ID}}/unban" class="inline">
+          <input type="hidden" name="csrf" value="{{$csrf}}">
           <button class="small">desbanir</button>
         </form>
-        {% else %}
+        {{else}}
         <form method="post" action="/admin/ban" class="inline">
-          <input type="hidden" name="csrf" value="{{ c.csrf }}">
-          <input type="hidden" name="name" value="{{ u.name }}">
+          <input type="hidden" name="csrf" value="{{$csrf}}">
+          <input type="hidden" name="name" value="{{.Name}}">
           <button class="small danger">banir</button>
         </form>
-        {% endif %}
-        <form method="post" action="/admin/users/{{ u.id }}/password" class="inline">
-          <input type="hidden" name="csrf" value="{{ c.csrf }}">
+        {{end}}
+        <form method="post" action="/admin/users/{{.ID}}/password" class="inline">
+          <input type="hidden" name="csrf" value="{{$csrf}}">
           <button class="small">nova senha</button>
         </form>
-        <form method="post" action="/admin/users/{{ u.id }}/delete" class="inline">
-          <input type="hidden" name="csrf" value="{{ c.csrf }}">
+        <form method="post" action="/admin/users/{{.ID}}/delete" class="inline">
+          <input type="hidden" name="csrf" value="{{$csrf}}">
           <label class="inline"><input type="checkbox" name="confirm" value="yes"> confirmar</label>
           <button class="small danger">apagar conta e posts</button>
         </form>
-      {% endif %}
+      {{end}}
       </div></td>
     </tr>
-  {% endfor %}
+  {{end}}
   </tbody>
 </table></div>
-{% include "pager.html" %}
-{% endblock %}
+{{template "pager" .}}
+{{end}}

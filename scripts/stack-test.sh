@@ -1,0 +1,88 @@
+#!/bin/sh
+# Builds and starts the whole stack (docker-compose.yml) the way the server
+# does, then checks it: both containers healthy, a page served through the
+# Unix socket, and a backup that restores. It uses its own compose project and
+# volumes, so it never touches a forum running on the same machine.
+#
+# usage: scripts/stack-test.sh [DIR]
+#   DIR: also save the two images there (forum.tar, tor.tar), for Trivy.
+set -eu
+cd "$(dirname "$0")/.."
+
+export COMPOSE_PROJECT_NAME=dwforum-stacktest
+export COMPOSE_FILE=docker-compose.yml:ci/stack-test/compose.yml
+# Test admin, created by the forum on its first start.
+export SUPERUSER=stacktest SUPERPASS=stacktest-only-password
+
+dc() { docker compose "$@"; }
+fail() { echo "stack-test: $*" >&2; exit 1; }
+
+cleanup() {
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "stack-test: FAILED; last logs:" >&2
+    dc logs --no-color --tail 40 >&2 || true
+  fi
+  dc --profile test down --volumes --remove-orphans >/dev/null 2>&1 || true
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# GET / through the socket, as Tor does: must be 200 and list the default board.
+check_page() {
+  out=$(dc run --rm -T probe curl -sS --max-time 10 \
+    --unix-socket /run/forum/forum.sock -w '\n%{http_code}' http://forum/)
+  code=$(printf '%s\n' "$out" | tail -n 1)
+  [ "$code" = 200 ] || fail "GET / returned $code"
+  printf '%s\n' "$out" | grep -q 'Geral' || fail "GET / does not list the Geral board"
+  echo "GET / -> 200, Geral listed"
+}
+
+# Prints what -make-admin did: "created" or "existing".
+make_admin() {
+  out=$(dc exec -T forum /forum -make-admin "$1")
+  case "$out" in
+    *"account created"*) echo created ;;
+    *"existing account"*) echo existing ;;
+    *) fail "unexpected -make-admin output for $1" ;;
+  esac
+}
+
+echo "--- build and start from scratch"
+dc --profile test down --volumes --remove-orphans >/dev/null 2>&1 || true
+# --wait fails unless every container reports healthy. Tor is healthy once it
+# has written the onion hostname, which does not need the Tor network.
+dc up -d --build --wait --wait-timeout 300
+for s in forum tor; do
+  h=$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q "$s")")
+  [ "$h" = healthy ] || fail "$s is $h"
+  echo "$s: healthy"
+done
+check_page
+
+echo "--- backup and restore"
+# One account before the backup and one after: a real restore brings back the
+# first and loses the second.
+[ "$(make_admin before)" = created ] || fail "account 'before' already existed"
+dc exec -T forum /forum -backup /data/stacktest-backup.db
+[ "$(make_admin after)" = created ] || fail "account 'after' already existed"
+dc stop forum
+# Same steps as a manual restore: copy the backup over the database with the
+# forum stopped, and drop the old WAL so it is not replayed onto the copy.
+dc run --rm -T probe sh -c \
+  'cp /data/stacktest-backup.db /data/forum.db && rm -f /data/forum.db-wal /data/forum.db-shm'
+dc up -d --wait --wait-timeout 300
+check_page
+[ "$(make_admin before)" = existing ] || fail "restore lost the account made before the backup"
+[ "$(make_admin after)" = created ] || fail "restore kept the account made after the backup"
+echo "restore: ok"
+
+if [ $# -gt 0 ]; then
+  mkdir -p "$1"
+  for s in forum tor; do
+    docker save -o "$1/$s.tar" "$COMPOSE_PROJECT_NAME-$s"
+  done
+  echo "images saved in $1"
+fi
+echo "stack-test: ok"

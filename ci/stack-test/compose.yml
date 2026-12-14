@@ -1,0 +1,15 @@
+# Added on top of docker-compose.yml by scripts/stack-test.sh. Never used on
+# the server: the profile keeps `probe` out of a plain `docker compose up`.
+services:
+  probe:
+    # Talks HTTP to the forum through its Unix socket, and restores backups
+    # (the forum image is distroless: it has no shell and no cp).
+    image: curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
+    profiles: [test]
+    network_mode: none
+    # Same user as the forum, so a restored database keeps its owner.
+    user: "65532:65532"
+    entrypoint: []
+    volumes:
+      - forum-data:/data
+      - forum-sock:/run/forum

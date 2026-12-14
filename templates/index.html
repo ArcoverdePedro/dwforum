@@ -1,19 +1,18 @@
-{% extends "layout.html" %}
-{% block content %}
+{{define "content"}}
 <h1>Seções</h1>
-{% if !boards.is_empty() %}
+{{if .Boards}}
 <table>
   <thead><tr><th>Seção</th><th class="num">Tópicos</th></tr></thead>
   <tbody>
-  {% for b in boards %}
+  {{range .Boards}}
     <tr>
-      <td><a class="title" href="/b/{{ b.slug }}">{{ b.name }}</a>{% if !b.description.is_empty() %}<br><small>{{ b.description }}</small>{% endif %}</td>
-      <td class="num">{{ b.threads }}</td>
+      <td><a class="title" href="/b/{{.Slug}}">{{.Name}}</a>{{if .Description}}<br><small>{{.Description}}</small>{{end}}</td>
+      <td class="num">{{.Threads}}</td>
     </tr>
-  {% endfor %}
+  {{end}}
   </tbody>
 </table>
-{% else %}
-<p class="empty">Nenhuma seção ainda.{% if c.is_admin() %} Crie uma no <a href="/admin">painel admin</a>.{% endif %}</p>
-{% endif %}
-{% endblock %}
+{{else}}
+<p class="empty">Nenhuma seção ainda.{{if .IsAdmin}} Crie uma no <a href="/admin">painel admin</a>.{{end}}</p>
+{{end}}
+{{end}}

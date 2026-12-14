@@ -1,6 +1,5 @@
 # Production stack: the forum has NO network at all; Tor reaches it via a Unix socket.
 # Images are built on this server: `docker compose up -d --build`.
-# To use the images built by GitLab CI instead, see docker-compose.registry.yml.
 services:
   forum:
     build: .

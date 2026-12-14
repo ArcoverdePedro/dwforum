@@ -1,4 +1,17 @@
+# Secrets and data
 .env
 *.db
 *.db-*
-/target
+
+# Build output (go build names the binary after the module)
+/forum
+/dwforum
+
+# Caches Go and Trivy may keep inside the project, and the images
+# scripts/stack-test.sh saves (`scripts/stack-test.sh images`)
+/.go/
+/.trivycache/
+/images/
+
+# Left over from the Rust version
+/target/

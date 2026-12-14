@@ -4,28 +4,28 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>{% block title %}{{ c.site }}{% endblock %}</title>
-<link rel="stylesheet" href="/static/style.css?v={{ crate::web::CSS_VERSION }}">
+<title>{{block "title" .}}{{.Site}}{{end}}</title>
+<link rel="stylesheet" href="/static/style.css?v={{cssVersion}}">
 </head>
 <body>
 <header class="top"><div class="wrap">
-  <a class="brand" href="/">{{ c.site }}</a>
+  <a class="brand" href="/">{{.Site}}</a>
   <nav>
-    {% if let Some(u) = c.user %}
-      <span class="me">{{ u.name }}</span>
-      {% if u.is_admin %}<a href="/admin">admin</a>{% endif %}
+    {{with .User}}
+      <span class="me">{{.Name}}</span>
+      {{if .IsAdmin}}<a href="/admin">admin</a>{{end}}
       <form method="post" action="/logout" class="inline">
-        <input type="hidden" name="csrf" value="{{ c.csrf }}">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
         <button class="link">sair</button>
       </form>
-    {% else %}
+    {{else}}
       <a href="/login">entrar</a>
-      {% if c.reg_open %}<a href="/register">cadastrar</a>{% endif %}
-    {% endif %}
+      {{if .RegOpen}}<a href="/register">cadastrar</a>{{end}}
+    {{end}}
   </nav>
 </div></header>
 <main class="wrap">
-{% block content %}{% endblock %}
+{{template "content" .}}
 </main>
 <footer class="bottom"><div class="wrap">Sem JavaScript · horários em UTC</div></footer>
 </body>

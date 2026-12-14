@@ -1,5 +1,11 @@
-FROM alpine:3.25
-# tor comes from Alpine's repo: the scheduled CI rebuild picks up security fixes.
+# Pinned by digest; Dependabot updates tag and digest together.
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+# Deliberately NOT version-pinned: the tor package and `apk upgrade`. Alpine
+# keeps only the current version of each package in its repository, so a
+# pinned version would break the build as soon as a fix is released. New
+# versions arrive on each build from scratch: the weekly CI retest of dev
+# (which also runs Trivy on the result) and the Monday --no-cache rebuild
+# in deploy/update.sh.
 RUN apk upgrade --no-cache && apk add --no-cache tor \
  && mkdir -p /var/lib/tor/forum /run/forum \
  && chown -R tor:tor /var/lib/tor && chmod 700 /var/lib/tor /var/lib/tor/forum \
