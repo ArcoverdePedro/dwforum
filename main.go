@@ -239,8 +239,11 @@ func serve(ctx context.Context, ln net.Listener, trustProxy bool, h http.Handler
 	srv := &http.Server{
 		Handler:           h,
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       60 * time.Second,
-		WriteTimeout:      70 * time.Second,
+		// The whole request, body included. The biggest post (~120 KB
+		// encoded) arrives in seconds even on a slow circuit; a short limit
+		// keeps a body sent one byte at a time from holding a slot long.
+		ReadTimeout:  20 * time.Second,
+		WriteTimeout: 70 * time.Second,
 		// Long, because over Tor a new connection costs several slow round
 		// trips; lim closes idle connections early when it needs the room.
 		IdleTimeout:    120 * time.Second,

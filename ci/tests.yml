@@ -38,9 +38,19 @@ check:
 
 # Static analysis, gosec included (.golangci.yml).
 lint:go:
-  extends: .tests
+  extends: .go
   stage: test
   image: golangci/golangci-lint:v2.15.0-alpine@sha256:2ba875b990f1d8501ad4ec19be1ea0701e316ec3a4b764f7b129f62f01318bbf
+  variables:
+    # The image's Go may be older than go.mod's: GOTOOLCHAIN=auto fetches
+    # the right one into GOPATH, which .go caches along with the modules.
+    GOLANGCI_LINT_CACHE: $CI_PROJECT_DIR/.go/lint
+  # Own key: jobs that share a key overwrite each other's cache.
+  cache:
+    key:
+      files: [go.sum]
+      prefix: lint
+    paths: [.go/pkg/mod, .go/cache, .go/lint]
   script:
     - golangci-lint run ./...
 
