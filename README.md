@@ -58,7 +58,7 @@ O código fica num repositório **privado no GitHub**, e o GitHub Actions faz os
 Dependabot (segunda, 05:00 UTC; alertas de segurança na hora)
    └─ PR para a dev (módulos Go, imagens Docker, actions, pip; versões com 7+ dias)
         └─ testes completos no PR (tests.yml)
-             └─ passou: merge automático na dev (módulos Go e pip, minor/patch)
+             └─ passou: merge automático na dev (módulos Go e pip, minor/patch; dev-flow.yml)
                 ou espera você (imagens Docker, actions, major)
                   └─ todo dia, 07:00 UTC (dev-flow.yml): testes completos na dev, se ela mudou
                      (às quintas, mesmo sem mudança: CVEs novos, pacotes novos do Alpine)
@@ -97,13 +97,15 @@ As imagens Docker não têm merge automático porque muitas vezes não há data 
 
 ### Configuração no GitHub (uma vez só)
 
+Os passos 1 a 3 já estão aplicados neste repositório; ficam aqui para recriá-lo.
+
 1. **Settings → Actions → General → Workflow permissions**: deixe *Read repository contents and packages permissions* e marque **Allow GitHub Actions to create and approve pull requests** (sem isso a automação não abre o PR `dev → main`).
-2. **Settings → General → Pull Requests**: marque só **Allow merge commits** (desmarque squash e rebase: `dev` e `main` precisam do mesmo histórico), marque **Allow auto-merge** e deixe *Automatically delete head branches* desmarcado.
+2. **Settings → General → Pull Requests**: marque só **Allow merge commits** (desmarque squash e rebase: `dev` e `main` precisam do mesmo histórico), e deixe *Automatically delete head branches* desmarcado.
 3. **Settings → Advanced Security** (ou *Code security*): ative **Dependency graph**, **Dependabot alerts** e **Dependabot security updates**. Os PRs normais de versão vêm do `.github/dependabot.yml`, não precisam de ativação.
-4. **Settings → Rules → Rulesets → New branch ruleset**, um para cada branch (*Enforcement: Active*, sem *Bypass list*):
+4. **Proteção das branches.** No plano Free, um repositório privado não tem rulesets nem auto-merge. Por isso a automação nunca depende deles: um PR do Dependabot só entra na `dev` depois que os testes do commit mais novo dele passaram (job `merge-dependabot` do `dev-flow`), e o PR `dev → main` sempre espera você. O que fica sem trava técnica é o seu próprio `git push`: **nunca faça push direto na `main` nem na `dev`**, sempre por PR, e só faça o merge com os testes verdes. Se um dia assinar o GitHub Pro, crie em **Settings → Rules → Rulesets → New branch ruleset** um ruleset para cada branch (*Enforcement: Active*, sem *Bypass list*):
    - `main`: *Target* `main`; marque **Restrict deletions**, **Block force pushes**, **Require a pull request before merging** (0 aprovações: você é o único revisor) e **Require status checks to pass**, com os checks `check`, `gitleaks`, `stack`, `trivy (forum)` e `trivy (tor)`;
-   - `dev`: *Target* `dev`; **Restrict deletions**, **Block force pushes** e **Require status checks to pass** com os mesmos checks. É isso que faz o merge automático do Dependabot esperar os testes.
-   - Nos dois, deixe **desligado** *Require branches to be up to date before merging*: com ele, cada PR do Dependabot que entra na `dev` deixa os outros "desatualizados", e o Dependabot só refaz um PR quando há conflito, então o merge automático dos outros ficaria parado para sempre.
+   - `dev`: *Target* `dev`; **Restrict deletions**, **Block force pushes** e **Require status checks to pass** com os mesmos checks.
+   - Nos dois, deixe **desligado** *Require branches to be up to date before merging*: com ele, cada PR do Dependabot que entra na `dev` deixa os outros "desatualizados", e o Dependabot só refaz um PR quando há conflito, então os outros ficariam parados para sempre.
 5. Um servidor instalado antes, quando o código ainda estava no GitLab, precisa trocar o remote uma vez (veja [Aplicar no servidor](#aplicar-no-servidor)).
 
 A branch `dev` não precisa ser criada à mão: o workflow `dev-flow` a cria a partir da `main` no primeiro push na `main`.

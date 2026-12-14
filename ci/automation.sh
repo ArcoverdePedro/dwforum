@@ -8,6 +8,10 @@
 #                   comment on it
 #   sync-dev SHA    tests passed on main at SHA: bring main into dev through
 #                   a PR merged at once (creates dev the first time)
+#   merge-dependabot BRANCH SHA
+#                   tests passed on a PR from BRANCH at SHA: merge it into dev
+#                   if Dependabot opened it and dependabot-automerge.yml
+#                   labelled it automerge (GitHub Free has no auto-merge)
 #   retest-dev      daily: run the tests on dev when its tip was not tested
 #                   yet (merges done by GitHub's own token start no workflow),
 #                   and every Thursday in any case
@@ -131,6 +135,21 @@ sync_dev() {
   echo "merged main into dev (PR #$pr)"
 }
 
+merge_dependabot() {
+  branch=$1 sha=$2
+  # gh shows Dependabot as app/dependabot.
+  pr=$(gh pr list --state open --base dev --head "$branch" --json number,headRefOid,author,labels |
+    jq -r --arg sha "$sha" '[.[] | select(.author.login == "app/dependabot" or .author.login == "dependabot[bot]")
+      | select(.headRefOid == $sha) | select(any(.labels[]; .name == "automerge"))][0].number // empty')
+  if [ -z "$pr" ]; then
+    echo "no open, labelled Dependabot PR into dev at $sha: nothing to merge"
+    return 0
+  fi
+  # --match-head-commit: refused if a commit came in after these tests.
+  gh pr merge "$pr" --merge --match-head-commit "$sha"
+  echo "merged Dependabot PR #$pr into dev"
+}
+
 retest_dev() {
   dev=$(branch_sha dev)
   [ -n "$dev" ] || { echo "no dev branch yet"; return 0; }
@@ -161,6 +180,7 @@ case "${1:-}" in
   dev-passed) dev_passed "$2" ;;
   dev-failed) dev_failed "$2" ;;
   sync-dev) sync_dev "$2" ;;
+  merge-dependabot) merge_dependabot "$2" "$3" ;;
   retest-dev) retest_dev ;;
-  *) echo "usage: $0 dev-passed SHA | dev-failed SHA | sync-dev SHA | retest-dev" >&2; exit 2 ;;
+  *) echo "usage: $0 dev-passed SHA | dev-failed SHA | sync-dev SHA | merge-dependabot BRANCH SHA | retest-dev" >&2; exit 2 ;;
 esac
