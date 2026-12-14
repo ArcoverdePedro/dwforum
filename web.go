@@ -4,12 +4,14 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"embed"
+	"encoding/base64"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"html/template"
 	"log"
 	"net/http"
@@ -18,6 +20,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -25,16 +28,21 @@ import (
 //go:embed templates/*.html
 var templateFS embed.FS
 
+// css goes inside every page (layout.html) rather than in a file of its
+// own: over Tor a separate file costs a round trip (~1 s measured) on each
+// first visit, and Tor Browser forgets its cache with every new identity.
+// About 1.8 KB once gzipped.
+//
 //go:embed static/style.css
-var css []byte
+var css string
 
-// cssVersion changes whenever style.css does (FNV-1a), so pages link to
-// /static/style.css?v=<it> and browsers may keep the file for good: over
-// Tor every saved round trip is a noticeably faster page.
-var cssVersion = func() uint64 {
-	h := fnv.New64a()
-	_, _ = h.Write(css)
-	return h.Sum64()
+// csp: no JavaScript at all, no third-party resources, no framing. Styles
+// only from the stylesheet above, allowed by its hash: no other inline
+// style can apply, even if some markup got through.
+var csp = func() string {
+	h := sha256.Sum256([]byte(css))
+	return "default-src 'none'; style-src 'sha256-" + base64.StdEncoding.EncodeToString(h[:]) +
+		"'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 }()
 
 type config struct {
@@ -155,9 +163,9 @@ func pageLinks(page, pages int64) []int64 {
 
 func parsePages() (map[string]*template.Template, error) {
 	funcs := template.FuncMap{
-		"date":       fmtDate,
-		"pageLinks":  pageLinks,
-		"cssVersion": func() uint64 { return cssVersion },
+		"date":      fmtDate,
+		"pageLinks": pageLinks,
+		"css":       func() template.CSS { return template.CSS(css) }, // #nosec G203 -- our own embedded file
 	}
 	base, err := template.New("layout.html").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/pager.html")
 	if err != nil {
@@ -199,16 +207,86 @@ type view struct {
 
 func (v *view) IsAdmin() bool { return v.User != nil && v.User.IsAdmin }
 
+// render builds the page whole in memory, then sends it the way that costs
+// the fewest bytes and round trips over Tor:
+//   - GET pages may stay in the browser's memory (Tor Browser keeps no disk
+//     cache), so Back shows them without a round trip. Everything else, POST
+//     results included (one shows a new password), is never stored.
+//   - Each GET 200 is tagged with a hash of its HTML (ETag), so a reload asks
+//     "still this one?" and an unchanged page comes back as an empty 304.
+//     Pages with a form never match, as their CSRF token is masked afresh
+//     each time: in practice this serves visitors who are not logged in.
+//   - gzip for browsers that accept it: a page of 50 posts runs to 50-80 KB
+//     and shrinks 3-4x. Safe with the CSRF token in the page thanks to the
+//     masking (maskToken).
 func (a *app) render(w http.ResponseWriter, r *http.Request, status int, page string, v view) {
-	v.Site, v.User, v.CSRF, v.RegOpen = a.cfg.title, currentUser(r), csrfToken(r), a.cfg.regOpen
+	v.Site, v.User, v.CSRF, v.RegOpen = a.cfg.title, currentUser(r), maskToken(csrfToken(r)), a.cfg.regOpen
 	var buf bytes.Buffer
 	if err := a.pages[page].Execute(&buf, &v); err != nil {
 		a.serverError(w, r, err)
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Vary", "Accept-Encoding")
+	if r.Method == http.MethodGet {
+		h.Set("Cache-Control", "private, no-cache")
+	}
+	if r.Method == http.MethodGet && status == http.StatusOK {
+		sum := sha256.Sum256(buf.Bytes())
+		// Weak: the same page gzipped or not is the same version.
+		tag := `W/"` + base64.RawURLEncoding.EncodeToString(sum[:16]) + `"`
+		h.Set("ETag", tag)
+		if etagMatches(r.Header.Get("If-None-Match"), tag) {
+			h.Del("Content-Type")
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	if !acceptsGzip(r.Header) {
+		w.WriteHeader(status)
+		_, _ = buf.WriteTo(w) // client went away; nothing left to do
+		return
+	}
+	h.Set("Content-Encoding", "gzip")
 	w.WriteHeader(status)
-	_, _ = buf.WriteTo(w) // client went away; nothing left to do
+	gz := gzipPool.Get().(*gzip.Writer)
+	defer gzipPool.Put(gz)
+	gz.Reset(w)
+	_, _ = buf.WriteTo(gz)
+	_ = gz.Close()
+}
+
+// gzipPool reuses compressors: each one holds a few hundred KB of tables.
+var gzipPool = sync.Pool{New: func() any { return gzip.NewWriter(nil) }}
+
+// etagMatches: If-None-Match lists tag (weak comparison) or is "*".
+func etagMatches(header, tag string) bool {
+	for t := range strings.SplitSeq(header, ",") {
+		t = strings.TrimSpace(t)
+		if t == "*" || strings.TrimPrefix(t, "W/") == tag[2:] {
+			return true
+		}
+	}
+	return false
+}
+
+// acceptsGzip: Accept-Encoding lists gzip without q=0.
+func acceptsGzip(h http.Header) bool {
+	for _, v := range h.Values("Accept-Encoding") {
+		for item := range strings.SplitSeq(v, ",") {
+			name, params, _ := strings.Cut(item, ";")
+			if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
+				continue
+			}
+			q, hasQ := strings.CutPrefix(strings.TrimSpace(params), "q=")
+			if f, err := strconv.ParseFloat(strings.TrimSpace(q), 64); hasQ && err == nil && f == 0 {
+				continue
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func (a *app) fail(w http.ResponseWriter, r *http.Request, status int, msg string) {
@@ -311,7 +389,6 @@ func (a *app) routes() http.Handler {
 	// The app's own 404 everywhere: default error pages, directory listings
 	// and 405s would tell visitors what the server runs.
 	mux.HandleFunc("/", a.notFound)
-	mux.HandleFunc("GET /static/{file}", a.staticFile)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 
 	mux.HandleFunc("GET /{$}", a.index)
@@ -352,7 +429,7 @@ func withTimeout(next http.Handler) http.Handler {
 	})
 }
 
-// cleanPathsOnly answers the app's own 404 for paths such as /static/../x.
+// cleanPathsOnly answers the app's own 404 for paths such as /b/../x.
 // ServeMux would redirect them to the cleaned path with Go's default page,
 // which tells visitors what the server runs.
 func cleanPathsOnly(a *app, next http.Handler) http.Handler {
@@ -368,8 +445,7 @@ func cleanPathsOnly(a *app, next http.Handler) http.Handler {
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		// No JavaScript at all, no third-party resources, no framing.
-		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+		h.Set("Content-Security-Policy", csp)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
@@ -379,9 +455,8 @@ func securityHeaders(next http.Handler) http.Handler {
 		// Go adds a Date header by default. Its seconds-precise server clock
 		// lets an observer match clock skew against candidate servers.
 		h["Date"] = nil
-		if !strings.HasPrefix(r.URL.Path, "/static/") {
-			h.Set("Cache-Control", "no-store")
-		}
+		// Never stored, unless render says otherwise for a page.
+		h.Set("Cache-Control", "no-store")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -418,16 +493,6 @@ func (a *app) withID(h func(http.ResponseWriter, *http.Request, int64)) http.Han
 		}
 		h(w, r, id)
 	}
-}
-
-func (a *app) staticFile(w http.ResponseWriter, r *http.Request) {
-	if r.PathValue("file") != "style.css" {
-		a.notFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	_, _ = w.Write(css)
 }
 
 // ---- public pages ----
