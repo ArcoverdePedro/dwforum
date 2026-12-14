@@ -3,8 +3,9 @@
 *.db
 *.db-*
 
-# Build output
+# Build output (go build names the binary after the module)
 /forum
+/dwforum
 
 # Caches the CI jobs keep inside the project (GOPATH, Trivy, Renovate) and
 # the images scripts/stack-test.sh saves, in case they are run locally

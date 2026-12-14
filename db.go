@@ -75,7 +75,6 @@ func openDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	db.SetConnMaxIdleTime(0)
 	// A brand-new database starts with one section, so the forum works at once.
 	// user_version marks it as set up: deleting that section later sticks.
 	_, err = db.Exec(schema + `

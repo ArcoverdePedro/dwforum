@@ -14,6 +14,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path"
 	"runtime"
 	"strconv"
 	"strings"
@@ -232,6 +233,11 @@ func (a *app) serverError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, context.Canceled) {
 		return // the visitor went away
 	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		log.Printf("timeout: %s %q", r.Method, r.URL.Path) // #nosec G706 -- %q escapes newlines, so a path cannot forge log lines
+		http.Error(w, "tempo esgotado", http.StatusServiceUnavailable)
+		return
+	}
 	log.Printf("error: %s %q: %v", r.Method, r.URL.Path, err) // #nosec G706 -- %q escapes newlines, so a path cannot forge log lines
 	http.Error(w, "erro interno", http.StatusInternalServerError)
 }
@@ -330,10 +336,33 @@ func (a *app) routes() http.Handler {
 	admin("POST /admin/users/{id}/password", a.withID(a.adminResetPassword))
 	admin("POST /admin/users/{id}/delete", a.withID(a.adminDeleteUser))
 
-	// Everything that may set a header runs inside the timeout: on the way
-	// out, TimeoutHandler replaces headers set outside it with its own.
-	h := withCircuit(withCSRF(a.withUser(mux)))
-	return securityHeaders(http.TimeoutHandler(h, 60*time.Second, "tempo esgotado"))
+	return securityHeaders(cleanPathsOnly(a, withTimeout(withCircuit(withCSRF(a.withUser(mux))))))
+}
+
+// requestTimeout bounds each request. Every slow step (SQLite, bcrypt,
+// waiting for a slot) stops when the request's context ends, and serverError
+// answers 503; the server's WriteTimeout covers writing the answer.
+const requestTimeout = 60 * time.Second
+
+func withTimeout(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		defer cancel()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// cleanPathsOnly answers the app's own 404 for paths such as /static/../x.
+// ServeMux would redirect them to the cleaned path with Go's default page,
+// which tells visitors what the server runs.
+func cleanPathsOnly(a *app, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if path.Clean(r.URL.Path) != r.URL.Path {
+			a.notFound(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func securityHeaders(next http.Handler) http.Handler {

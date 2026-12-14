@@ -175,7 +175,7 @@ func serveMain(cfg config) int {
 	defer stop()
 	go a.cleanupLoop(ctx)
 	log.Printf("listening on %s", cfg.addr)
-	if err := serve(ctx, ln, trustProxy, a.routes()); err != nil {
+	if err := serve(ctx, ln, trustProxy, a.routes(), maxConns); err != nil {
 		log.Print(err)
 		return 1
 	}
@@ -218,15 +218,18 @@ func listen(addr string) (ln net.Listener, trustProxy bool, err error) {
 	return ln, true, nil
 }
 
-// maxConns is the most connections served at once. Past it, new ones wait in
-// the kernel's accept queue: a flood slows the site down instead of
-// exhausting memory or file descriptors.
+// maxConns is the most connections served at once. Past it, an idle
+// keep-alive connection is closed to make room; if none is idle, new ones
+// wait (one accepted, the rest in the kernel's accept queue). A flood slows the site down instead of
+// exhausting memory or file descriptors, and connections left idle on
+// purpose cannot lock visitors out.
 const maxConns = 1024
 
 // serve serves HTTP/1.1 until ctx is done, then gives open requests up to 10
-// seconds to finish.
-func serve(ctx context.Context, ln net.Listener, trustProxy bool, h http.Handler) error {
-	ln = &limitListener{Listener: ln, slots: make(chan struct{}, maxConns)}
+// seconds to finish. It serves at most limit connections at once.
+func serve(ctx context.Context, ln net.Listener, trustProxy bool, h http.Handler, limit int) error {
+	lim := newLimitListener(ln, limit)
+	ln = lim
 	if trustProxy {
 		// Only Tor can reach the Unix socket. On TCP anyone could send a
 		// PROXY line with a made-up circuit for each connection and slip
@@ -238,10 +241,13 @@ func serve(ctx context.Context, ln net.Listener, trustProxy bool, h http.Handler
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		WriteTimeout:      70 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		MaxHeaderBytes:    16 << 10,
+		// Long, because over Tor a new connection costs several slow round
+		// trips; lim closes idle connections early when it needs the room.
+		IdleTimeout:    120 * time.Second,
+		MaxHeaderBytes: 16 << 10,
 		// Behind Tor every peer is the local Tor daemon; never log addresses.
-		ErrorLog: log.New(os.Stderr, "", 0),
+		ErrorLog:  log.New(os.Stderr, "", 0),
+		ConnState: lim.track,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			if pc, ok := c.(*proxyConn); ok {
 				return context.WithValue(ctx, connKey, pc)
@@ -265,20 +271,94 @@ func serve(ctx context.Context, ln net.Listener, trustProxy bool, h http.Handler
 	return err
 }
 
-// limitListener holds a slot per open connection.
+// limitListener holds a slot per open connection and knows which ones are
+// idle between requests.
 type limitListener struct {
 	net.Listener
 	slots chan struct{}
+	// Gets a token whenever a connection turns idle.
+	idleNow   chan struct{}
+	closed    chan struct{}
+	closeOnce sync.Once
+	mu        sync.Mutex
+	idle      map[net.Conn]bool
 }
 
+func newLimitListener(ln net.Listener, limit int) *limitListener {
+	return &limitListener{
+		Listener: ln,
+		slots:    make(chan struct{}, limit),
+		idleNow:  make(chan struct{}, 1),
+		closed:   make(chan struct{}),
+		idle:     map[net.Conn]bool{},
+	}
+}
+
+// Accept takes the next connection, then a slot for it. With every slot
+// taken it closes an idle connection to make room, or waits until one
+// turns idle or closes.
 func (l *limitListener) Accept() (net.Conn, error) {
-	l.slots <- struct{}{}
 	c, err := l.Listener.Accept()
 	if err != nil {
-		<-l.slots
 		return nil, err
 	}
-	return &limitConn{Conn: c, release: func() { <-l.slots }}, nil
+	for {
+		select {
+		case l.slots <- struct{}{}:
+			return &limitConn{Conn: c, release: func() { <-l.slots }}, nil
+		default:
+		}
+		if l.closeIdle() {
+			continue // its Close gave the slot back
+		}
+		select {
+		case l.slots <- struct{}{}:
+			return &limitConn{Conn: c, release: func() { <-l.slots }}, nil
+		case <-l.idleNow:
+		case <-l.closed:
+			_ = c.Close()
+			return nil, net.ErrClosed
+		}
+	}
+}
+
+func (l *limitListener) Close() error {
+	l.closeOnce.Do(func() { close(l.closed) })
+	return l.Listener.Close()
+}
+
+// closeIdle closes one idle connection, which frees its slot, and reports
+// whether there was one. A browser reopens a closed keep-alive connection
+// by itself.
+func (l *limitListener) closeIdle() bool {
+	l.mu.Lock()
+	var victim net.Conn
+	for c := range l.idle {
+		victim = c
+		delete(l.idle, c)
+		break
+	}
+	l.mu.Unlock()
+	if victim == nil {
+		return false
+	}
+	_ = victim.Close()
+	return true
+}
+
+// track is the server's ConnState hook.
+func (l *limitListener) track(c net.Conn, s http.ConnState) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if s != http.StateIdle {
+		delete(l.idle, c)
+		return
+	}
+	l.idle[c] = true
+	select {
+	case l.idleNow <- struct{}{}:
+	default:
+	}
 }
 
 type limitConn struct {

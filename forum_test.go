@@ -398,7 +398,14 @@ func TestNoDefaultPages(t *testing.T) {
 	if code, body := c.send(http.MethodPut, "/b/x", nil); code != 404 || !strings.Contains(body, "Voltar ao início") {
 		t.Errorf("PUT: %d", code)
 	}
+	// Answered at once, not through a redirect to the cleaned path, whose
+	// page would be Go's default one.
 	rec := httptest.NewRecorder()
+	ta.h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/static/../go.mod", nil))
+	if rec.Code != 404 || !strings.Contains(rec.Body.String(), "Voltar ao início") {
+		t.Errorf("unclean path: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
 	ta.h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/static/style.css", nil))
 	res := rec.Result()
 	wantCode(t, res.StatusCode, 200, "style.css")
@@ -569,9 +576,14 @@ func TestDates(t *testing.T) {
 // startServer runs serve on ln until the test ends.
 func startServer(t *testing.T, ta *testApp, ln net.Listener, trustProxy bool) {
 	t.Helper()
+	startServerLimit(t, ta, ln, trustProxy, maxConns)
+}
+
+func startServerLimit(t *testing.T, ta *testApp, ln net.Listener, trustProxy bool, limit int) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, ln, trustProxy, ta.h) }()
+	go func() { done <- serve(ctx, ln, trustProxy, ta.h, limit) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -888,4 +900,95 @@ func TestBcrypt2bHashes(t *testing.T) {
 	}
 	code, _ := ta.client().login("velho", goodPW)
 	wantCode(t, code, 200, "$2b$ login")
+}
+
+// The circuit in the PROXY line reaches the rate limits through the real
+// server. If it got lost, every Tor visitor would share one sign-up bucket.
+func TestCircuitReachesLimits(t *testing.T) {
+	ta := newTestApp(t, nil)
+	path := filepath.Join(ta.dir, "forum.sock")
+	ln, trust, err := listen("unix:" + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startServer(t, ta, ln, trust)
+	tok := strings.Repeat("a", 64)
+	register := func(circuit, name string) string {
+		body := url.Values{"csrf": {tok}, "name": {name}, "password": {goodPW}, "password2": {goodPW}}.Encode()
+		return roundTrip(t, "unix", path, fmt.Sprintf("PROXY TCP6 %s ::1 65535 42\r\n"+
+			"POST /register HTTP/1.1\r\nHost: x\r\nConnection: close\r\nCookie: csrf=%s\r\n"+
+			"Content-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s",
+			circuit, tok, len(body), body))
+	}
+	for _, c := range []struct{ circuit, name, want string }{
+		{"fc00:dead:beef:4dad::0:1", "ana", "HTTP/1.1 303"},
+		{"fc00:dead:beef:4dad::0:2", "bruno", "HTTP/1.1 303"},
+		{"fc00:dead:beef:4dad::0:1", "carla", "HTTP/1.1 429"},
+	} {
+		if res := register(c.circuit, c.name); !strings.HasPrefix(res, c.want) {
+			t.Errorf("%s on %s: want %s, got %.80s", c.name, c.circuit, c.want, res)
+		}
+	}
+}
+
+// With every slot taken, an idle keep-alive connection is closed to make
+// room: connections left open on purpose cannot lock visitors out.
+func TestIdleConnMakesRoom(t *testing.T) {
+	ta := newTestApp(t, nil)
+	ln, _, err := listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	startServerLimit(t, ta, ln, false, 1)
+
+	idle, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idle.Close()
+	_ = idle.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.WriteString(idle, "GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.ReadResponse(bufio.NewReader(idle), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, res.Body)
+	_ = res.Body.Close()
+	// idle now holds the only slot, waiting for its next request.
+	if res := roundTrip(t, "tcp", addr, "GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"); !strings.HasPrefix(res, "HTTP/1.1 200") {
+		t.Errorf("new visitor locked out by an idle connection: %.80s", res)
+	}
+}
+
+// Every way a connection ends gives its slot back, a dropped bad PROXY line
+// included: otherwise the server would stop accepting for good.
+func TestSlotsReleased(t *testing.T) {
+	ta := newTestApp(t, nil)
+	path := filepath.Join(ta.dir, "forum.sock")
+	ln, trust, err := listen("unix:" + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startServerLimit(t, ta, ln, trust, 1)
+	for range 3 {
+		if res := roundTrip(t, "unix", path, "PROXY "+strings.Repeat("x", 200)); res != "" {
+			t.Fatalf("bad PROXY line answered: %.80s", res)
+		}
+		if res := roundTrip(t, "unix", path, proxyHealthz); !strings.HasPrefix(res, "HTTP/1.1 200") {
+			t.Fatalf("slot not given back: %.80s", res)
+		}
+	}
+}
+
+// A request past its time limit gets a 503, not a generic 500.
+func TestRequestTimeout(t *testing.T) {
+	ta := newTestApp(t, nil)
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	rec := httptest.NewRecorder()
+	ta.h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx))
+	wantCode(t, rec.Code, http.StatusServiceUnavailable, "expired request")
 }
