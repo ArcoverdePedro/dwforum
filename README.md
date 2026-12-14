@@ -5,6 +5,7 @@ Fórum minimalista para rodar como **serviço onion (Tor)**, feito para quase n�
 - **Zero JavaScript**: funciona no Tor Browser no nível de segurança "Safest". A CSP bloqueia qualquer script.
 - **Nenhuma requisição externa**: sem CDN, fontes ou analytics. Nenhum IP é registrado (atrás do Tor eles nem existem).
 - **O container do fórum não tem rede** (`network_mode: none`). O Tor fala com ele por um socket Unix, então mesmo um bug no app não consegue vazar o IP do servidor.
+- **Feito para a latência do Tor** (cada ida e volta custa ~0,85 s): uma requisição por página (o CSS vem dentro dela), HTML com gzip, conexões mantidas por 120 s e "voltar" sem rede. Detalhes e a configuração do Tor em [docs/tor.md](docs/tor.md).
 - Binário Go único e estático + SQLite, numa imagem distroless (sem shell), somente leitura, sem capabilities.
 - Contas sem e-mail, sessões com tokens com hash, CSRF em todos os formulários, bcrypt, intervalo mínimo entre posts e limite de cadastros. Os limites de login e cadastro valem por circuito Tor (o Tor informa o ID do circuito ao fórum), então um visitante não consegue bloquear o acesso dos outros. Cada conta aceita ainda 10 senhas erradas seguidas, depois uma por minuto; uma senha certa zera a contagem.
 - Moderação: criar/apagar seções, apagar posts/tópicos, trancar tópicos, banir (com opção de apagar todo o conteúdo do usuário).
@@ -13,8 +14,20 @@ Fórum minimalista para rodar como **serviço onion (Tor)**, feito para quase n�
 
 Requisitos: Linux com Docker e o plugin Compose. Em Debian/Ubuntu, ative também as atualizações automáticas do sistema (`apt install unattended-upgrades`).
 
+O repositório é privado, então o servidor usa uma chave só de leitura, que vale para este repositório e nada mais (*deploy key*). Crie a chave e cadastre a parte pública no GitHub antes de clonar:
+
 ```sh
-sudo git clone <url-deste-repo> /opt/dwforum  # privado: veja "Trocar o servidor" abaixo && cd /opt/dwforum
+sudo install -d -m 700 /root/.ssh
+sudo ssh-keygen -t ed25519 -N '' -C dwforum-server -f /root/.ssh/dwforum_deploy
+sudo cat /root/.ssh/dwforum_deploy.pub   # cole em Settings → Deploy keys → Add deploy key (sem "Allow write access")
+```
+
+Depois:
+
+```sh
+KEY='ssh -i /root/.ssh/dwforum_deploy -o IdentitiesOnly=yes'
+sudo GIT_SSH_COMMAND="$KEY" git clone git@github.com:<seu-usuario>/dwforum.git /opt/dwforum
+cd /opt/dwforum && sudo git config core.sshCommand "$KEY"   # o git pull das atualizações usa a mesma chave
 sudo cp .env.example .env && sudo nano .env               # defina SUPERUSER e SUPERPASS (admin)
 sudo docker compose up -d --build                           # constrói e sobe (alguns minutos na 1ª vez)
 sudo docker compose logs tor | grep onion                      # seu endereço .onion
@@ -60,10 +73,8 @@ Por que os testes da `dev` rodam pelo agendamento diário, e não logo depois de
 
 Testes completos, os mesmos em todo PR, na `dev` e na `main` (`.github/workflows/tests.yml`):
 
-- `check`: `scripts/check.sh` (URLs externas, arquivos proibidos no git, `shellcheck`, `gofmt`, `go vet`, `go test -race`, `golangci-lint` com `gosec`); o hook de pre-commit roda o mesmo script;
-- `audit`: `govulncheck` (vulnerabilidades conhecidas nos módulos Go e na biblioteca padrão que o código de fato chama);
+- `check`: `scripts/check.sh` (URLs externas, arquivos proibidos no git, `shellcheck`, `gofmt`, `go vet`, `go test -race`, `golangci-lint` com `gosec`; o hook de pre-commit roda o mesmo script), depois `govulncheck` (vulnerabilidades conhecidas nos módulos Go e na biblioteca padrão que o código de fato chama) e os workflows e o `dependabot.yml` contra os seus schemas. Tudo num job só, porque cada job é cobrado por minuto inteiro;
 - `gitleaks`: segredos nos commits novos de cada PR e push; no histórico inteiro no reteste da `dev`;
-- `lint-config`: os workflows e o `dependabot.yml` contra os seus schemas;
 - `stack`: `scripts/stack-test.sh`, que constrói as duas imagens do zero, sobe a stack, confere que `forum` e `tor` ficam saudáveis, abre a página pelo socket e testa backup + restauração;
 - `trivy (forum)` / `trivy (tor)`: vulnerabilidades HIGH/CRITICAL corrigíveis nas imagens que o `stack` construiu (nada vai para um registry).
 
@@ -84,27 +95,18 @@ O Go do CI é o mesmo da imagem `golang` do `Dockerfile`: o CI lê a versão de 
 
 As imagens Docker não têm merge automático porque muitas vezes não há data de publicação confiável (o gcr.io não informa; um update só de digest não tem data), então a espera de 7 dias não é garantida.
 
-### Migração do GitLab e configuração no GitHub (uma vez só)
+### Configuração no GitHub (uma vez só)
 
-1. **Crie o repositório** em github.com → *New repository*: nome `dwforum`, **Private**, sem README, sem `.gitignore`, sem licença.
-2. **Envie o código** (aqui na sua máquina). O GitLab fica como remote `gitlab`, até você arquivá-lo:
-
-   ```sh
-   git remote rename origin gitlab
-   git remote add origin git@github.com:<seu-usuario>/dwforum.git
-   git push -u origin main
-   git push origin ci/github-actions     # este trabalho (reescrita em Go + Actions)
-   git push origin perf/tor-round-trips  # opcional: ainda em Rust, falta portar para Go
-   ```
-
-3. **Settings → Actions → General → Workflow permissions**: deixe *Read repository contents and packages permissions* e marque **Allow GitHub Actions to create and approve pull requests** (sem isso a automação não abre o PR `dev → main`).
-4. **Settings → General → Pull Requests**: marque só **Allow merge commits** (desmarque squash e rebase: `dev` e `main` precisam do mesmo histórico), marque **Allow auto-merge** e deixe *Automatically delete head branches* desmarcado.
-5. **Settings → Advanced Security** (ou *Code security*): ative **Dependency graph**, **Dependabot alerts** e **Dependabot security updates**. Os PRs normais de versão vêm do `.github/dependabot.yml`, não precisam de ativação.
-6. Abra o PR `ci/github-actions → main` e faça o merge (merge commit) quando os testes passarem. O push na `main` roda os testes, e o workflow `dev-flow` **cria a branch `dev`** a partir da `main`.
-7. **Settings → Rules → Rulesets → New branch ruleset**, um para cada branch (*Enforcement: Active*, sem *Bypass list*):
-   - `main`: *Target* `main`; marque **Restrict deletions**, **Block force pushes**, **Require a pull request before merging** (0 aprovações: você é o único revisor) e **Require status checks to pass**, com os checks `check`, `audit`, `gitleaks`, `lint-config`, `stack`, `trivy (forum)` e `trivy (tor)`;
+1. **Settings → Actions → General → Workflow permissions**: deixe *Read repository contents and packages permissions* e marque **Allow GitHub Actions to create and approve pull requests** (sem isso a automação não abre o PR `dev → main`).
+2. **Settings → General → Pull Requests**: marque só **Allow merge commits** (desmarque squash e rebase: `dev` e `main` precisam do mesmo histórico), marque **Allow auto-merge** e deixe *Automatically delete head branches* desmarcado.
+3. **Settings → Advanced Security** (ou *Code security*): ative **Dependency graph**, **Dependabot alerts** e **Dependabot security updates**. Os PRs normais de versão vêm do `.github/dependabot.yml`, não precisam de ativação.
+4. **Settings → Rules → Rulesets → New branch ruleset**, um para cada branch (*Enforcement: Active*, sem *Bypass list*):
+   - `main`: *Target* `main`; marque **Restrict deletions**, **Block force pushes**, **Require a pull request before merging** (0 aprovações: você é o único revisor) e **Require status checks to pass**, com os checks `check`, `gitleaks`, `stack`, `trivy (forum)` e `trivy (tor)`;
    - `dev`: *Target* `dev`; **Restrict deletions**, **Block force pushes** e **Require status checks to pass** com os mesmos checks. É isso que faz o merge automático do Dependabot esperar os testes.
-8. No servidor, troque o remote (veja [Aplicar no servidor](#aplicar-no-servidor)). Depois, no GitLab, arquive o projeto antigo (*Settings → General → Advanced → Archive project*).
+   - Nos dois, deixe **desligado** *Require branches to be up to date before merging*: com ele, cada PR do Dependabot que entra na `dev` deixa os outros "desatualizados", e o Dependabot só refaz um PR quando há conflito, então o merge automático dos outros ficaria parado para sempre.
+5. Um servidor instalado antes, quando o código ainda estava no GitLab, precisa trocar o remote uma vez (veja [Aplicar no servidor](#aplicar-no-servidor)).
+
+A branch `dev` não precisa ser criada à mão: o workflow `dev-flow` a cria a partir da `main` no primeiro push na `main`.
 
 Nada disso precisa de token criado à mão: os workflows usam o `GITHUB_TOKEN` de cada execução, com o mínimo de permissão por job. Os testes, que compilam código de terceiros, recebem só leitura; só a automação (`dev-flow.yml`, `dependabot-automerge.yml`) pode escrever, e ela roda sempre a cópia da `main` dos scripts, nunca a de um PR.
 
@@ -116,21 +118,21 @@ Estimativa por execução completa de testes (minutos somados de todos os jobs, 
 
 | Job | Minutos | Por quê |
 |---|---|---|
-| `stack` | 3–5 | build das duas imagens do zero, subir a stack e testar a restauração (o script inteiro levou 2,2 min numa máquina local rápida; sem dind, o Docker do runner é usado direto) |
-| `check` | 2–3 | `go vet`, `go test -race` e `golangci-lint`; mais perto de 3 quando o `go.sum` muda e o cache esfria |
-| `audit`, `gitleaks`, `lint-config` | ~3 | um minuto cada, pelo arredondamento |
-| `trivy (forum)` + `trivy (tor)` | ~2 | baixa a base de vulnerabilidades |
-| **Total** | **~10–13** | estimativa: ainda não medida no GitHub |
+| `stack` | 2–3 | build das duas imagens do zero, subir a stack e testar a restauração (sem dind, o Docker do runner é usado direto) |
+| `check` | 2–3 | `go vet`, `go test -race`, `golangci-lint`, `govulncheck` e o lint da configuração; mais perto de 3 quando o `go.sum` muda e o cache esfria |
+| `gitleaks` | 1 | um minuto, pelo arredondamento |
+| `trivy (forum)` + `trivy (tor)` | 2 | baixa a base de vulnerabilidades |
+| **Total** | **~7–9** | a primeira execução no GitHub (com `audit` e `lint-config` ainda separados) somou 9 |
 
 Por mês, num mês típico:
 
 | O quê | Execuções | Minutos |
 |---|---|---|
-| PRs do Dependabot (módulos Go, imagens, actions; às vezes pip, major, segurança) | ~14 | ~170 |
-| Testes da `dev` (depois dos merges e o reteste de quinta) | ~8 | ~100 |
-| Push na `main` (merge do PR `dev → main` e dos seus PRs) | ~4 | ~50 |
+| PRs do Dependabot (módulos Go, imagens, actions; às vezes pip, major, segurança) | ~14 | ~110 |
+| Testes da `dev` (depois dos merges e o reteste de quinta) | ~8 | ~65 |
+| Push na `main` (merge do PR `dev → main` e dos seus PRs) | ~4 | ~35 |
 | `dev-flow` diário, relatórios, sincronização e merge automático | ~60 | ~60 |
-| **Total** | | **~380**, mais os seus próprios PRs |
+| **Total** | | **~270**, mais os seus próprios PRs |
 
 Cabe com folga nos 2000 minutos. Os testes de um PR que recebe um push novo são cancelados e recomeçados, então mesclar os PRs semanais em sequência não multiplica o custo.
 
@@ -146,9 +148,10 @@ O `update.sh` faz o backup, reconstrói as imagens com as versões novas e só t
 
 O servidor nunca fala com o GitHub sozinho (isso ligaria a conta ao IP do servidor nos registros do GitHub). O `git pull` manual é a única conexão, e só quando você decide.
 
-**Trocar o servidor do GitLab para o GitHub (uma vez só).** O repositório é privado, então o servidor precisa de uma chave só de leitura, que vale para este repositório e nada mais (*deploy key*):
+**Servidor instalado quando o código estava no GitLab (uma vez só).** O repositório é privado, então o servidor precisa de uma chave só de leitura, que vale para este repositório e nada mais (*deploy key*):
 
 ```sh
+sudo install -d -m 700 /root/.ssh
 sudo ssh-keygen -t ed25519 -N '' -C dwforum-server -f /root/.ssh/dwforum_deploy
 sudo cat /root/.ssh/dwforum_deploy.pub   # cole em Settings → Deploy keys → Add deploy key (sem "Allow write access")
 cd /opt/dwforum
@@ -201,7 +204,7 @@ Sem Go instalado:
 docker run --rm -v "$PWD":/src -w /src golang:1.27.5-alpine go test ./...
 ```
 
-Um `forum.db` criado por qualquer versão anterior (a primeira em Go ou a em Rust) funciona sem migração: o esquema e as senhas (bcrypt) são os mesmos. As sessões abertas também continuam valendo.
+Um `forum.db` criado por qualquer versão anterior do fórum funciona sem migração: o esquema e as senhas (bcrypt) são os mesmos. As sessões abertas também continuam valendo.
 
 ## Cuidados operacionais
 
