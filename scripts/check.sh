@@ -48,11 +48,8 @@ if have go "gofmt, go vet and tests"; then
   # -race needs cgo (a C compiler).
   CGO_ENABLED=1 go test -race -count=1 ./...
 fi
-# CI runs golangci-lint in its own job (lint:go), with its own image.
-if command -v golangci-lint >/dev/null; then
+if have golangci-lint "golangci-lint"; then
   echo "--- golangci-lint"
   golangci-lint run ./...
-elif [ "${CI:-}" != true ]; then
-  echo "check: golangci-lint not installed, skipping it" >&2
 fi
 echo "check: ok"

@@ -1,0 +1,71 @@
+# Version updates go to dev, weekly, after a 7-day cooldown (a release must
+# be a week old). What merges by itself is in dependabot-automerge.yml: Go
+# modules and pip, minor and patch. Security updates skip the cooldown and,
+# by GitHub's rule, target main; they are never merged automatically.
+version: 2
+
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+    cooldown:
+      default-days: 7
+    groups:
+      go-modules:
+        update-types: [minor, patch]
+
+  # Base images of both Dockerfiles, golang included (the CI takes its Go
+  # version from there). Release dates of images are often unknown, so these
+  # wait for a person.
+  - package-ecosystem: docker
+    directories: [/, /tor]
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+    cooldown:
+      default-days: 7
+    groups:
+      docker-images:
+        patterns: ["*"]
+
+  # The curl image of the stack test.
+  - package-ecosystem: docker-compose
+    directory: /ci/stack-test
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+    cooldown:
+      default-days: 7
+
+  # The actions run with tokens that can write: a person reviews them.
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # check-jsonschema, which lints the workflows and this file.
+  - package-ecosystem: pip
+    directory: /ci
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+      time: "05:00"
+    cooldown:
+      default-days: 7

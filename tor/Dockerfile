@@ -1,4 +1,4 @@
-# Pinned by digest; Renovate updates tag and digest together.
+# Pinned by digest; Dependabot updates tag and digest together.
 FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 # Deliberately NOT version-pinned: the tor package and `apk upgrade`. Alpine
 # keeps only the current version of each package in its repository, so a

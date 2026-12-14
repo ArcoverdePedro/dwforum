@@ -1,148 +1,156 @@
 #!/bin/sh
-# GitLab automation run by the CI jobs that hold AUTOMATION_TOKEN.
+# GitHub automation run by .github/workflows/dev-flow.yml.
 #
-#   dev-passed  dev is green: close the failure issue, open or update the
-#               dev -> main MR (only if dev's tree differs from main's)
-#   dev-failed  dev is red: open the failure issue, or comment on it
-#   sync-dev    on main: bring main into dev (fast-forward or merge commit)
+#   dev-passed SHA  tests passed on dev at SHA: close the failure issue, open
+#                   or update the dev -> main PR (only if dev's tree differs
+#                   from main's)
+#   dev-failed SHA  tests failed on dev at SHA: open the failure issue, or
+#                   comment on it
+#   sync-dev SHA    tests passed on main at SHA: bring main into dev through
+#                   a PR merged at once (creates dev the first time)
+#   retest-dev      daily: run the tests on dev when its tip was not tested
+#                   yet (merges done by GitHub's own token start no workflow),
+#                   and every Thursday in any case
 #
-# Needs git, curl and jq. The token goes in a header, never in a URL or in
-# the log; curl runs without -v.
+# Needs git, gh and jq (all on GitHub's runners), GH_TOKEN and GH_REPO.
 set -eu
 
-: "${AUTOMATION_TOKEN:?AUTOMATION_TOKEN is not set (masked, protected, environment scope automation)}"
+: "${GH_TOKEN:?GH_TOKEN is not set}"
+: "${GH_REPO:?GH_REPO is not set}"
 ISSUE_TITLE="Testes da branch dev falharam"
-PIPELINE="$CI_PIPELINE_URL"
+RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/$GH_REPO/actions/runs/${RUN_ID:-$GITHUB_RUN_ID}"
 
-# api METHOD PATH [JSON]: one call to this project's REST API.
-api() {
-  url="$CI_API_V4_URL/projects/$CI_PROJECT_ID$2"
-  if [ $# -gt 2 ]; then
-    printf '%s' "$3" | curl -sS --fail-with-body -X "$1" -H "PRIVATE-TOKEN: $AUTOMATION_TOKEN" \
-      -H "Content-Type: application/json" --data-binary @- "$url"
-  else
-    curl -sS --fail-with-body -X "$1" -H "PRIVATE-TOKEN: $AUTOMATION_TOKEN" "$url"
-  fi
-}
+branch_sha() { gh api "repos/$GH_REPO/branches/$1" --jq .commit.sha 2>/dev/null || true; }
 
-# IID of the open failure issue, or nothing.
+# Number of the open failure issue, or nothing.
 open_issue() {
-  api GET "/issues?state=opened&in=title&search=$(jq -rn --arg s "$ISSUE_TITLE" '$s|@uri')" |
-    jq -r --arg t "$ISSUE_TITLE" '[.[] | select(.title == $t)][0].iid // empty'
+  gh issue list --state open --search "in:title \"$ISSUE_TITLE\"" --json number,title |
+    jq -r --arg t "$ISSUE_TITLE" '[.[] | select(.title == $t)][0].number // empty'
 }
 
 close_issue() {
-  iid=$(open_issue)
-  [ -n "$iid" ] || return 0
-  api POST "/issues/$iid/notes" "$(jq -n --arg b "Voltou a passar: $PIPELINE ($CI_COMMIT_SHORT_SHA)." '{body: $b}')" >/dev/null
-  api PUT "/issues/$iid" '{"state_event": "close"}' >/dev/null
-  echo "closed issue #$iid"
+  n=$(open_issue)
+  [ -n "$n" ] || return 0
+  gh issue close "$n" --comment "Voltou a passar: $RUN_URL ($1)."
+  echo "closed issue #$n"
 }
 
-# An older pipeline must not overwrite what a newer one reported.
+# An older run must not overwrite what a newer one reported.
 require_dev_tip() {
-  tip=$(api GET /repository/branches/dev | jq -r .commit.id)
-  if [ "$tip" != "$CI_COMMIT_SHA" ]; then
-    echo "dev moved on to $tip; its own pipeline will report"
+  tip=$(branch_sha dev)
+  if [ "$tip" != "$1" ]; then
+    echo "dev moved on to $tip; its own run will report"
     exit 0
   fi
 }
 
+fetch() { git fetch --quiet origin "+refs/heads/$1:refs/remotes/origin/$1"; }
+
 dev_passed() {
-  require_dev_tip
-  close_issue
-  git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main
+  require_dev_tip "$1"
+  close_issue "$1"
+  fetch main
+  fetch dev
   # Compare trees, not commits: after a sync dev has merge commits that main
   # lacks, but nothing to review.
-  if git diff --quiet origin/main HEAD; then
-    echo "dev has the same files as main: no MR needed"
+  if git diff --quiet origin/main origin/dev; then
+    echo "dev has the same files as main: no PR needed"
     return 0
   fi
-  commits=$(git log --no-merges --format='- %h %s' origin/main..HEAD)
+  commits=$(git log --no-merges --format='- %h %s' origin/main..origin/dev)
   body=$(cat <<EOF
 Atualizações testadas na branch \`dev\`.
 
-**Pipeline:** $PIPELINE
+**Testes:** $RUN_URL
 
 **Commits:**
 $commits
 
 ---
-- Use **merge commit** (não squash): a \`dev\` e a \`main\` precisam manter o mesmo histórico.
+- Use **Create a merge commit** (não squash nem rebase): a \`dev\` e a \`main\` precisam manter o mesmo histórico.
 - Depois do merge, **atualize o servidor à mão**: \`cd /opt/dwforum && sudo git pull && sudo deploy/update.sh\`
 EOF
 )
-  mr=$(api GET "/merge_requests?state=opened&source_branch=dev&target_branch=main" | jq -r '.[0].iid // empty')
-  if [ -n "$mr" ]; then
-    api PUT "/merge_requests/$mr" "$(jq -n --arg d "$body" '{description: $d}')" >/dev/null
-    echo "updated MR !$mr"
+  pr=$(gh pr list --state open --base main --head dev --json number --jq '.[0].number // empty')
+  if [ -n "$pr" ]; then
+    gh pr edit "$pr" --body "$body" >/dev/null
+    echo "updated PR #$pr"
   else
-    mr=$(api POST /merge_requests "$(jq -n --arg d "$body" '{
-      source_branch: "dev", target_branch: "main",
-      title: "Atualizações da dev", description: $d,
-      remove_source_branch: false, squash: false}')" | jq -r .iid)
-    echo "opened MR !$mr"
+    gh pr create --base main --head dev --title "Atualizações da dev" --body "$body"
   fi
 }
 
 dev_failed() {
-  require_dev_tip
-  text="O pipeline $PIPELINE falhou no commit $CI_COMMIT_SHORT_SHA ($CI_COMMIT_TITLE)."
-  iid=$(open_issue)
-  if [ -n "$iid" ]; then
-    api POST "/issues/$iid/notes" "$(jq -n --arg b "Falhou de novo. $text" '{body: $b}')" >/dev/null
-    echo "commented on issue #$iid"
+  require_dev_tip "$1"
+  text="Os testes falharam na branch dev, commit $1: $RUN_URL"
+  n=$(open_issue)
+  if [ -n "$n" ]; then
+    gh issue comment "$n" --body "Falhou de novo. $text"
+    echo "commented on issue #$n"
   else
-    iid=$(api POST /issues "$(jq -n --arg t "$ISSUE_TITLE" --arg d "$text
+    gh issue create --title "$ISSUE_TITLE" --body "$text
 
-Enquanto esta issue estiver aberta, o MR \`dev → main\` não é atualizado. Ela fecha sozinha quando a \`dev\` voltar a passar." \
-      '{title: $t, description: $d}')" | jq -r .iid)
-    echo "opened issue #$iid"
+Enquanto esta issue estiver aberta, o PR \`dev → main\` não é atualizado. Ela fecha sozinha quando a \`dev\` voltar a passar."
   fi
-}
-
-# Pushes with the token. Credentials go in a header, so they are not stored
-# in .git/config and do not show in the remote URL.
-push() {
-  auth=$(printf 'oauth2:%s' "$AUTOMATION_TOKEN" | base64 | tr -d '\n')
-  git -c http.extraHeader="Authorization: Basic $auth" \
-    push --quiet "$CI_SERVER_URL/$CI_PROJECT_PATH.git" "$@"
 }
 
 sync_dev() {
-  main=$CI_COMMIT_SHA
-  if ! git ls-remote --exit-code --heads origin dev >/dev/null; then
-    # main was tested by this pipeline: nothing new to test on dev.
-    push -o ci.skip "$main:refs/heads/dev"
+  main=$1
+  if [ "$(branch_sha main)" != "$main" ]; then
+    echo "main moved on; its own run will sync"
+    return 0
+  fi
+  if [ -z "$(branch_sha dev)" ]; then
+    gh api "repos/$GH_REPO/git/refs" -f ref=refs/heads/dev -f sha="$main" >/dev/null
     echo "created dev from main"
     return 0
   fi
-  git fetch --quiet origin +refs/heads/dev:refs/remotes/origin/dev
+  fetch dev
   if git merge-base --is-ancestor "$main" origin/dev; then
     echo "dev already contains main"
-  elif git merge-base --is-ancestor origin/dev "$main"; then
-    # Usually right after the dev -> main MR is merged. The commit was just
-    # tested on main, so skip the dev pipeline: this is where the cycle stops.
-    push -o ci.skip "$main:refs/heads/dev"
-    echo "fast-forwarded dev to main"
-    close_issue
-  else
-    # Both moved: a real merge, pushed normally so dev tests the result.
-    git config user.name "dwforum automation"
-    git config user.email "automation@noreply.invalid"
-    git checkout --quiet -B dev origin/dev
-    if ! git merge --no-edit -m "Merge branch 'main' into dev" "$main"; then
-      echo "main and dev conflict: merge main into dev by hand" >&2
-      exit 1
-    fi
-    push HEAD:refs/heads/dev
-    echo "merged main into dev"
+    return 0
   fi
+  # Through a PR, not a push: dev only takes commits whose tests passed, and
+  # these just passed on main.
+  pr=$(gh pr list --state open --base dev --head main --json number --jq '.[0].number // empty')
+  if [ -z "$pr" ]; then
+    url=$(gh pr create --base dev --head main --title "Sincronizar main → dev" \
+      --body "Traz para a \`dev\` o que entrou na \`main\`. Feito pela automação; testes da main: $RUN_URL")
+    pr=${url##*/}
+  fi
+  if ! gh pr merge "$pr" --merge; then
+    echo "could not merge PR #$pr (conflict?): merge main into dev by hand" >&2
+    exit 1
+  fi
+  echo "merged main into dev (PR #$pr)"
+}
+
+retest_dev() {
+  dev=$(branch_sha dev)
+  [ -n "$dev" ] || { echo "no dev branch yet"; return 0; }
+  # Thursdays always: new CVEs and new Alpine packages appear without any
+  # change in the repository.
+  if [ "$(date -u +%u)" != 4 ]; then
+    fetch main
+    fetch dev
+    if git diff --quiet origin/main origin/dev; then
+      echo "dev has the same files as main, which is tested on every merge"
+      return 0
+    fi
+    passed=$(gh run list --workflow tests.yml --branch dev --commit "$dev" --status success --json databaseId --jq length)
+    if [ "$passed" -gt 0 ]; then
+      echo "dev $dev already passed"
+      return 0
+    fi
+  fi
+  gh workflow run tests.yml --ref dev
+  echo "started the tests on dev $dev"
 }
 
 case "${1:-}" in
-  dev-passed) dev_passed ;;
-  dev-failed) dev_failed ;;
-  sync-dev) sync_dev ;;
-  *) echo "usage: $0 dev-passed | dev-failed | sync-dev" >&2; exit 2 ;;
+  dev-passed) dev_passed "$2" ;;
+  dev-failed) dev_failed "$2" ;;
+  sync-dev) sync_dev "$2" ;;
+  retest-dev) retest_dev ;;
+  *) echo "usage: $0 dev-passed SHA | dev-failed SHA | sync-dev SHA | retest-dev" >&2; exit 2 ;;
 esac

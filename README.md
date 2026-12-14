@@ -14,12 +14,12 @@ Fórum minimalista para rodar como **serviço onion (Tor)**, feito para quase n�
 Requisitos: Linux com Docker e o plugin Compose. Em Debian/Ubuntu, ative também as atualizações automáticas do sistema (`apt install unattended-upgrades`).
 
 ```sh
-sudo git clone <url-deste-repo> /opt/dwforum && cd /opt/dwforum
+sudo git clone <url-deste-repo> /opt/dwforum  # privado: veja "Trocar o servidor" abaixo && cd /opt/dwforum
 sudo cp .env.example .env && sudo nano .env               # defina SUPERUSER e SUPERPASS (admin)
 sudo docker compose up -d --build                           # constrói e sobe (alguns minutos na 1ª vez)
 sudo docker compose logs tor | grep onion                      # seu endereço .onion
 
-# Rebuild diário (backup + pacotes novos do Alpine/Tor + restart). Não fala com o GitLab.
+# Rebuild diário (backup + pacotes novos do Alpine/Tor + restart). Não fala com o GitHub.
 sudo cp deploy/forum-update.service deploy/forum-update.timer /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now forum-update.timer
 ```
@@ -39,107 +39,104 @@ O timer diário faz um backup e reconstrói as imagens; às segundas, do zero, p
 
 ## Atualizações automáticas (CI)
 
-O Renovate atualiza as dependências sozinho, mas **nada chega na `main` sem passar por você**. Ele abre MRs para a branch `dev`; a `dev` inteira é testada; e só então sai um MR `dev → main` para você revisar. Nenhum servidor fala com o GitLab: aplicar uma atualização no servidor é sempre manual.
+O código fica num repositório **privado no GitHub**, e o GitHub Actions faz os testes e a manutenção. O Dependabot atualiza as dependências sozinho, mas **nada chega na `main` sem passar por você**. Ele abre PRs para a branch `dev`; a `dev` inteira é testada; e só então sai um PR `dev → main` para você revisar. Nenhum servidor fala com o GitHub: aplicar uma atualização no servidor é sempre manual.
 
 ```
-Renovate (pipeline agendado diário, só roda o Renovate)
-   └─ MR para a dev (semanal: módulos Go, imagens; na hora: alertas de segurança)
-        └─ testes completos no MR
-             └─ passou: merge automático na dev (módulos Go minor/patch com 7+ dias)
-                ou espera você (imagens Docker, toolchain Go, major, segurança)
-                  └─ pipeline da dev: testes completos de novo
-                       ├─ passou → abre/atualiza o MR dev → main  ← você revisa e faz o merge
+Dependabot (segunda, 05:00 UTC; alertas de segurança na hora)
+   └─ PR para a dev (módulos Go, imagens Docker, actions, pip; versões com 7+ dias)
+        └─ testes completos no PR (tests.yml)
+             └─ passou: merge automático na dev (módulos Go e pip, minor/patch)
+                ou espera você (imagens Docker, actions, major)
+                  └─ todo dia, 07:00 UTC (dev-flow.yml): testes completos na dev, se ela mudou
+                     (às quintas, mesmo sem mudança: CVEs novos, pacotes novos do Alpine)
+                       ├─ passou → abre/atualiza o PR dev → main  ← você revisa e faz o merge
                        └─ falhou → issue "Testes da branch dev falharam" (fecha sozinha quando volta a passar)
 
-merge na main → testes → a main é mesclada de volta na dev (fast-forward depois de um MR dev → main)
-reteste semanal da dev (agendado), mesmo sem mudança: CVEs novos, pacotes novos do Alpine
+alerta de segurança → PR direto para a main (regra do GitHub) → testes → espera você
+merge na main → testes → a main é trazida para a dev (PR main → dev, mesclado pela automação)
 ```
 
-Testes completos, os mesmos em todo MR, na `dev` e na `main` (`ci/tests.yml`):
+Por que os testes da `dev` rodam pelo agendamento diário, e não logo depois de cada merge: um merge feito pelo token do próprio GitHub Actions (o merge automático do Dependabot, a sincronização main → dev) não dispara workflows. O agendamento confere todo dia se a ponta da `dev` já foi testada.
 
-- `check`: `scripts/check.sh` (URLs externas, arquivos proibidos no git, `shellcheck`, `gofmt`, `go vet`, `go test -race`); o hook de pre-commit roda o mesmo script;
-- `lint:go`: `golangci-lint` com `gosec`, `staticcheck` e afins (`.golangci.yml`);
+Testes completos, os mesmos em todo PR, na `dev` e na `main` (`.github/workflows/tests.yml`):
+
+- `check`: `scripts/check.sh` (URLs externas, arquivos proibidos no git, `shellcheck`, `gofmt`, `go vet`, `go test -race`, `golangci-lint` com `gosec`); o hook de pre-commit roda o mesmo script;
 - `audit`: `govulncheck` (vulnerabilidades conhecidas nos módulos Go e na biblioteca padrão que o código de fato chama);
-- `gitleaks`: segredos no histórico inteiro do git;
-- `lint:ci`: este CI contra o schema do GitLab;
+- `gitleaks`: segredos nos commits novos de cada PR e push; no histórico inteiro no reteste da `dev`;
+- `lint-config`: os workflows e o `dependabot.yml` contra os seus schemas;
 - `stack`: `scripts/stack-test.sh`, que constrói as duas imagens do zero, sobe a stack, confere que `forum` e `tor` ficam saudáveis, abre a página pelo socket e testa backup + restauração;
-- `trivy:forum` / `trivy:tor`: vulnerabilidades HIGH/CRITICAL corrigíveis nas imagens que o `stack` construiu (nada vai para o registry).
+- `trivy (forum)` / `trivy (tor)`: vulnerabilidades HIGH/CRITICAL corrigíveis nas imagens que o `stack` construiu (nada vai para um registry).
+
+O Go do CI é o mesmo da imagem `golang` do `Dockerfile`: o CI lê a versão de lá, então um PR só atualiza os dois.
 
 ### O quê / Quem atualiza / Quando
 
 | O quê | Quem atualiza | Quando |
 |---|---|---|
-| Módulos Go (`go.mod`/`go.sum`, minor/patch, incluindo o `govulncheck`) | Renovate (com `go mod tidy`), merge automático na dev | MR semanal (segunda), versões com 7+ dias |
-| Imagens dos Dockerfiles (`golang`, `distroless`, `alpine`) | Renovate (tag + digest), **você** faz o merge | MR semanal "docker images" (veja abaixo) |
-| Imagens do CI (`docker`, `trivy`, `gitleaks`, `golangci-lint`, `python`, `curl`, `renovate`) | Renovate (tag + digest), **você** faz o merge | no mesmo MR semanal "docker images" |
-| Toolchain Go (imagem `golang` no Dockerfile e no CI + diretiva `go` do `go.mod`, juntos) | Renovate, MR próprio "go toolchain", **você** faz o merge | quando sai uma versão |
-| `check-jsonschema` (lint do CI) | Renovate, merge automático na dev | MR semanal, 7+ dias |
-| Updates major (qualquer um) | Renovate abre, **você** decide | quando sai |
-| Alertas de vulnerabilidade | Renovate, **você** faz o merge | na hora, sem esperar 7 dias |
+| Módulos Go (`go.mod`/`go.sum`, minor/patch, incluindo o `govulncheck`) | Dependabot, merge automático na dev | PR semanal "go-modules" (segunda), versões com 7+ dias |
+| Imagens dos Dockerfiles (`golang`, `distroless`, `alpine`), e com elas o Go do CI | Dependabot (tag + digest), **você** faz o merge | PR semanal "docker-images" |
+| Imagem `curl` do teste da stack | Dependabot, **você** faz o merge | PR semanal |
+| Actions dos workflows (fixadas por SHA) | Dependabot, **você** faz o merge | PR semanal "actions": elas rodam com tokens que podem escrever, então alguém olha antes |
+| `check-jsonschema` (lint da configuração) | Dependabot, merge automático na dev | PR semanal, 7+ dias |
+| Updates major (qualquer um) | Dependabot abre, **você** decide | semanal |
+| Alertas de vulnerabilidade | Dependabot abre o PR **para a main**, **você** faz o merge | na hora, sem esperar 7 dias |
 | Pacotes do Alpine, incluindo o Tor (`apk upgrade`, sem versão fixa) | ninguém fixa: vêm a cada build do zero | reteste semanal da dev (com Trivy) e rebuild de segunda no servidor |
 
-Por que as imagens Docker não têm merge automático: o Renovate muitas vezes não sabe a data de publicação delas. O Docker Hub recusa listar mais de 1000 tags sem login (caso de `golang`, `python`, `docker` e `renovate`), o gcr.io não informa datas, e um update só de digest não tem data. Sem data, não dá para garantir os 7 dias; por isso elas vêm num MR semanal que espera você.
+As imagens Docker não têm merge automático porque muitas vezes não há data de publicação confiável (o gcr.io não informa; um update só de digest não tem data), então a espera de 7 dias não é garantida.
 
-### Configuração no GitLab (uma vez só)
+### Migração do GitLab e configuração no GitHub (uma vez só)
 
-1. **Settings → Repository → Protected branches**: proteja `main` e `dev` (*Allowed to merge* e *Allowed to push*: Maintainers). Hoje a `main` não está protegida. Sem isso o token não chega aos jobs dessas branches, e qualquer pessoa com acesso de Developer poderia fazer push nelas.
-2. **Settings → Access tokens**: o *Project access token* do Renovate (role **Maintainer**, escopos `api` e `write_repository`) serve para tudo. Se ainda não existe, crie.
-3. **Settings → CI/CD → Variables**: a variável se chama **`AUTOMATION_TOKEN`** (se existir a antiga `RENOVATE_TOKEN`, apague-a e crie esta com o mesmo valor):
-   - *Visibility*: **Masked** (ou *Masked and hidden*);
-   - **Protect variable** marcado (só chega a `main` e `dev`);
-   - **Environment scope: `automation`**. Só os jobs `renovate`, `dev:passed`, `dev:failed` e `sincronizar-dev` declaram esse environment; os jobs de teste, que compilam código de terceiros, não recebem o token.
-4. Na mesma tela, **`GITHUB_COM_TOKEN`**: um token do GitHub sem nenhuma permissão (*fine-grained*, só repositórios públicos), Masked, Protected, environment scope `automation`. Opcional: sem ele o Renovate funciona, mas não traz os changelogs nos MRs e pode esbarrar no limite de requisições anônimas do GitHub.
-5. **Settings → Merge requests**:
-   - *Merge method*: **Merge commit**;
-   - *Squash commits*: "Allow" ou "Do not allow" (nunca "Require");
-   - marque **Pipelines must succeed**. É isso que impede o Renovate de fazer merge de algo quebrado na dev.
-6. **Crie a branch `dev`** a partir da `main` (*Code → Branches → New branch*) e proteja-a (passo 1). O job `sincronizar-dev` também cria a branch se ela não existir, mas ela precisa existir para ser protegida.
-7. **Build → Pipeline schedules**. Os agendamentos antigos `renovate` (`RENOVATE=true`) e `rebuild`, se existirem, devem ser **apagados**: o CI não usa mais `RENOVATE`. Crie (fuso **UTC**):
+1. **Crie o repositório** em github.com → *New repository*: nome `dwforum`, **Private**, sem README, sem `.gitignore`, sem licença.
+2. **Envie o código** (aqui na sua máquina). O GitLab fica como remote `gitlab`, até você arquivá-lo:
 
-   | Descrição | Branch | Cron | Variável |
-   |---|---|---|---|
-   | `renovate` | `main` | `0 3 * * *` (diário, 03:00 UTC) | `TAREFA` = `renovate` |
-   | `retestar-dev` | `dev` | `0 6 * * 4` (quinta, 06:00 UTC) | `TAREFA` = `retestar-dev` |
+   ```sh
+   git remote rename origin gitlab
+   git remote add origin git@github.com:<seu-usuario>/dwforum.git
+   git push -u origin main
+   git push origin ci/github-actions     # este trabalho (reescrita em Go + Actions)
+   git push origin perf/tor-round-trips  # opcional: ainda em Rust, falta portar para Go
+   ```
 
-   O Renovate roda todo dia para os alertas de segurança saírem na hora; as atualizações normais só saem no run de segunda (`schedule` no `renovate.json`, antes das 06:00 UTC).
+3. **Settings → Actions → General → Workflow permissions**: deixe *Read repository contents and packages permissions* e marque **Allow GitHub Actions to create and approve pull requests** (sem isso a automação não abre o PR `dev → main`).
+4. **Settings → General → Pull Requests**: marque só **Allow merge commits** (desmarque squash e rebase: `dev` e `main` precisam do mesmo histórico), marque **Allow auto-merge** e deixe *Automatically delete head branches* desmarcado.
+5. **Settings → Advanced Security** (ou *Code security*): ative **Dependency graph**, **Dependabot alerts** e **Dependabot security updates**. Os PRs normais de versão vêm do `.github/dependabot.yml`, não precisam de ativação.
+6. Abra o PR `ci/github-actions → main` e faça o merge (merge commit) quando os testes passarem. O push na `main` roda os testes, e o workflow `dev-flow` **cria a branch `dev`** a partir da `main`.
+7. **Settings → Rules → Rulesets → New branch ruleset**, um para cada branch (*Enforcement: Active*, sem *Bypass list*):
+   - `main`: *Target* `main`; marque **Restrict deletions**, **Block force pushes**, **Require a pull request before merging** (0 aprovações: você é o único revisor) e **Require status checks to pass**, com os checks `check`, `audit`, `gitleaks`, `lint-config`, `stack`, `trivy (forum)` e `trivy (tor)`;
+   - `dev`: *Target* `dev`; **Restrict deletions**, **Block force pushes** e **Require status checks to pass** com os mesmos checks. É isso que faz o merge automático do Dependabot esperar os testes.
+8. No servidor, troque o remote (veja [Aplicar no servidor](#aplicar-no-servidor)). Depois, no GitLab, arquive o projeto antigo (*Settings → General → Advanced → Archive project*).
 
-O CI usa `docker:dind` no job `stack`, que funciona nos runners compartilhados do GitLab.com. Em runner próprio, ele precisa de `privileged = true`.
+Nada disso precisa de token criado à mão: os workflows usam o `GITHUB_TOKEN` de cada execução, com o mínimo de permissão por job. Os testes, que compilam código de terceiros, recebem só leitura; só a automação (`dev-flow.yml`, `dependabot-automerge.yml`) pode escrever, e ela roda sempre a cópia da `main` dos scripts, nunca a de um PR.
 
 ### Custo em minutos de CI
 
-O projeto é privado, então vale a cota do plano gratuito do GitLab.com: **400 minutos de compute por mês** nos runners compartilhados. Acompanhe em *Settings → Usage Quotas*.
+Repositório privado no plano gratuito: **2000 minutos por mês** de GitHub Actions (runners Linux). Cada job é arredondado para cima ao minuto inteiro. Acompanhe em *Settings → Billing and plans* da sua conta.
 
-Estimativa por pipeline de testes completo (minutos somados de todos os jobs, que rodam em paralelo):
+Estimativa por execução completa de testes (minutos somados de todos os jobs, que rodam em paralelo):
 
 | Job | Minutos | Por quê |
 |---|---|---|
-| `stack` | 4–6 | build das duas imagens do zero, subir a stack e testar a restauração (o script inteiro levou 2,2 min numa máquina local rápida; o runner é mais lento e ainda sobe o dind) |
-| `check` | 2–4 | `go vet` + `go test -race`; mais perto de 4 quando o `go.sum` muda e o cache esfria |
-| `lint:go`, `audit`, `gitleaks`, `lint:ci` | ~3 | |
-| `trivy:forum` + `trivy:tor` | ~2 | baixa a base de vulnerabilidades |
-| **Total** | **~11–15** | estimativa: ainda não medida no runner do GitLab |
+| `stack` | 3–5 | build das duas imagens do zero, subir a stack e testar a restauração (o script inteiro levou 2,2 min numa máquina local rápida; sem dind, o Docker do runner é usado direto) |
+| `check` | 2–3 | `go vet`, `go test -race` e `golangci-lint`; mais perto de 3 quando o `go.sum` muda e o cache esfria |
+| `audit`, `gitleaks`, `lint-config` | ~3 | um minuto cada, pelo arredondamento |
+| `trivy (forum)` + `trivy (tor)` | ~2 | baixa a base de vulnerabilidades |
+| **Total** | **~10–13** | estimativa: ainda não medida no GitHub |
 
 Por mês, num mês típico:
 
-| O quê | Pipelines | Minutos |
+| O quê | Execuções | Minutos |
 |---|---|---|
-| Renovate diário (só o job `renovate`) | 30 | ~60 |
-| MRs do Renovate (módulos Go, imagens; às vezes toolchain, major, segurança) | ~14 | ~180 |
-| Pipeline da `dev` depois de cada merge na dev | ~14 | ~180 |
-| Reteste semanal da `dev` | 4 | ~50 |
-| Merge do MR `dev → main` (pipeline da `main`; a sincronização seguinte é fast-forward sem pipeline) | ~4 | ~50 |
-| Jobs de MR/issue/sincronização | ~25 | ~10 |
-| **Total** | | **~530**, mais os seus próprios MRs |
+| PRs do Dependabot (módulos Go, imagens, actions; às vezes pip, major, segurança) | ~14 | ~170 |
+| Testes da `dev` (depois dos merges e o reteste de quinta) | ~8 | ~100 |
+| Push na `main` (merge do PR `dev → main` e dos seus PRs) | ~4 | ~50 |
+| `dev-flow` diário, relatórios, sincronização e merge automático | ~60 | ~60 |
+| **Total** | | **~380**, mais os seus próprios PRs |
 
-**Isso ainda passa da cota de 400 minutos** (bem menos que os ~790 da versão em Rust, cuja build release dominava o custo). Com a cota estourada, os pipelines param até o mês seguinte (ou até comprar minutos). Formas de caber, da mais eficaz para a menos:
-
-- **Fazer o merge na dev de uma vez só:** os jobs de teste são `interruptible`, então um push novo na dev cancela o pipeline anterior que ainda está testando (*Settings → CI/CD → Auto-cancel redundant pipelines*, ligado por padrão). Se você mesclar os MRs semanais que esperam por você em sequência, só o último pipeline da dev roda até o fim. Corta até ~130 min.
-- **Renovate semanal em vez de diário:** corta ~50 min, mas os alertas de segurança passam a esperar até 7 dias.
-- **Comprar minutos** (pacote de 1000 minutos no GitLab.com) ou **usar um runner próprio** (não conta na cota; precisa de `privileged = true` para o dind).
+Cabe com folga nos 2000 minutos. Os testes de um PR que recebe um push novo são cancelados e recomeçados, então mesclar os PRs semanais em sequência não multiplica o custo.
 
 ### Aplicar no servidor
 
-Depois de fazer o merge de um MR na `main`:
+Depois de fazer o merge de um PR na `main`:
 
 ```sh
 cd /opt/dwforum && sudo git pull && sudo deploy/update.sh
@@ -147,7 +144,18 @@ cd /opt/dwforum && sudo git pull && sudo deploy/update.sh
 
 O `update.sh` faz o backup, reconstrói as imagens com as versões novas e só termina com sucesso quando os containers novos ficam saudáveis. Se a build falhar, o fórum antigo continua no ar. Se os containers novos não ficarem saudáveis, o comando falha. Para voltar à versão anterior: `sudo git checkout <commit anterior> && sudo deploy/update.sh`; depois, para voltar a seguir a `main`, use `sudo git checkout main`.
 
-O servidor nunca fala com o GitLab sozinho (isso ligaria a conta do projeto ao IP do servidor nos registros do GitLab). O `git pull` manual é a única conexão, e só quando você decide.
+O servidor nunca fala com o GitHub sozinho (isso ligaria a conta ao IP do servidor nos registros do GitHub). O `git pull` manual é a única conexão, e só quando você decide.
+
+**Trocar o servidor do GitLab para o GitHub (uma vez só).** O repositório é privado, então o servidor precisa de uma chave só de leitura, que vale para este repositório e nada mais (*deploy key*):
+
+```sh
+sudo ssh-keygen -t ed25519 -N '' -C dwforum-server -f /root/.ssh/dwforum_deploy
+sudo cat /root/.ssh/dwforum_deploy.pub   # cole em Settings → Deploy keys → Add deploy key (sem "Allow write access")
+cd /opt/dwforum
+sudo git config core.sshCommand 'ssh -i /root/.ssh/dwforum_deploy -o IdentitiesOnly=yes'
+sudo git remote set-url origin git@github.com:<seu-usuario>/dwforum.git
+sudo git pull
+```
 
 ## Backups: a única coisa que você precisa guardar
 

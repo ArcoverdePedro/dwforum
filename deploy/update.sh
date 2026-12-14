@@ -1,8 +1,8 @@
 #!/bin/sh
 # Backs up the database, rebuilds the images and restarts what changed.
-# Run by forum-update.timer; safe to run by hand. It never talks to GitLab:
+# Run by forum-update.timer; safe to run by hand. It never talks to GitHub:
 # new code and new base images arrive only with a manual `git pull` (README,
-# "Aplicar no servidor"), after their MR was tested and merged into main.
+# "Aplicar no servidor"), after their PR was tested and merged into main.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -16,7 +16,7 @@ else
   echo "backup skipped: forum not running"
 fi
 # The Dockerfiles pin their base images by digest, so --pull only fetches
-# those exact images if missing: it does not bring newer ones (Renovate does,
+# those exact images if missing: it does not bring newer ones (Dependabot does,
 # through git). What a rebuild does bring is the newest Alpine packages, Tor
 # included (`apk upgrade`, not version-pinned): Mondays from scratch, so those
 # security fixes arrive within a week.

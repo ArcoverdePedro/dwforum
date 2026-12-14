@@ -1,5 +1,6 @@
-# Base images are pinned by digest; Renovate updates tag and digest together
-# (MR into dev, see README). A rebuild alone never changes them.
+# Base images are pinned by digest; Dependabot updates tag and digest together
+# (PR into dev, see README). A rebuild alone never changes them. The CI takes
+# its Go version from the golang tag below.
 FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
 WORKDIR /src
 # Modules first, in their own layer: code changes do not download them again.

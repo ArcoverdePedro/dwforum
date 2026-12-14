@@ -7,11 +7,10 @@
 /forum
 /dwforum
 
-# Caches the CI jobs keep inside the project (GOPATH, Trivy, Renovate) and
-# the images scripts/stack-test.sh saves, in case they are run locally
+# Caches Go and Trivy may keep inside the project, and the images
+# scripts/stack-test.sh saves (`scripts/stack-test.sh images`)
 /.go/
 /.trivycache/
-/.renovate/
 /images/
 
 # Left over from the Rust version
