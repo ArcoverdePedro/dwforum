@@ -7,7 +7,7 @@ Fórum minimalista para rodar como **serviço onion (Tor)**, feito para quase n�
 - **O container do fórum não tem rede** (`network_mode: none`). O Tor fala com ele por um socket Unix, então mesmo um bug no app não consegue vazar o IP do servidor.
 - **Feito para a latência do Tor** (cada ida e volta custa ~0,85 s): uma requisição por página (o CSS vem dentro dela), HTML com gzip, conexões mantidas por 120 s e "voltar" sem rede. Detalhes e a configuração do Tor em [docs/tor.md](docs/tor.md).
 - Binário Go único e estático + SQLite, numa imagem distroless (sem shell), somente leitura, sem capabilities.
-- Contas sem e-mail, sessões com tokens com hash, CSRF em todos os formulários, bcrypt, intervalo mínimo entre posts e limite de cadastros. Os limites de login e cadastro valem por circuito Tor (o Tor informa o ID do circuito ao fórum), então um visitante não consegue bloquear o acesso dos outros. Cada conta aceita ainda 10 senhas erradas seguidas, depois uma por minuto; uma senha certa zera a contagem.
+- Contas sem e-mail, sessões com tokens com hash, CSRF em todos os formulários, bcrypt, intervalo mínimo entre posts e limite de cadastros. Os limites de login e cadastro valem por circuito Tor (o Tor informa o ID do circuito ao fórum), então um visitante não consegue bloquear o acesso dos outros. Cada conta aceita ainda 30 senhas erradas seguidas, depois uma por segundo (mais rápido do que um circuito sozinho consegue tentar); uma senha certa zera a contagem.
 - Moderação: criar/apagar seções, apagar posts/tópicos, trancar tópicos, banir (com opção de apagar todo o conteúdo do usuário).
 
 ## Subir (no servidor)
@@ -35,7 +35,7 @@ Sem `SUPERUSER`, crie o admin à mão: `sudo docker compose exec forum /forum -m
 Pelo link **admin** no topo da página você:
 - cria e apaga seções;
 - vê os usuários e pode banir, desbanir, gerar uma nova senha (para quem esqueceu) ou apagar a conta com todos os posts;
-- em cada tópico, apaga posts ou o tópico inteiro, tranca o tópico e bane o autor.
+- em cada tópico, apaga posts ou o tópico inteiro (com confirmação), tranca o tópico e bane o autor.
 
 O timer diário faz um backup e reconstrói as imagens; às segundas, do zero, para pegar as correções de segurança dos pacotes do Alpine e do Tor. Ele **não** traz código novo nem imagens base novas: os Dockerfiles fixam as bases por digest, então o `--pull` não muda nada. Isso tudo chega só quando você aplica uma atualização testada (veja [Aplicar no servidor](#aplicar-no-servidor)).
 
@@ -66,7 +66,7 @@ Testes completos, os mesmos em todo PR, na `dev` e na `main` (`.github/workflows
 - `check`: `scripts/check.sh` (URLs externas, arquivos proibidos no git, `shellcheck`, `gofmt`, `go vet`, `go test -race`, `golangci-lint` com `gosec`; o hook de pre-commit roda o mesmo script);
 - `audit`: `govulncheck` (vulnerabilidades conhecidas que o código de fato chama) e a configuração do próprio CI: schemas e `zizmor` (actions sem SHA fixo, injeção de script, permissões demais);
 - `gitleaks`: segredos nos commits novos de cada PR e push; no histórico inteiro no teste diário da `dev`;
-- `stack`: `scripts/stack-test.sh`, que constrói as duas imagens do zero, sobe a stack, confere que `forum` e `tor` ficam saudáveis, faz o que um visitante faz (cadastro, tópico, resposta) e testa backup + restauração, conferindo que a conta e os posts voltaram;
+- `stack`: `scripts/stack-test.sh`, que constrói as duas imagens do zero, sobe a stack, confere que `forum` e `tor` ficam saudáveis, faz o que um visitante faz (cadastro, tópico, resposta) testa backup + restauração, conferindo que a conta e os posts voltaram, e roda o `deploy/update.sh` do servidor;
 - `trivy (forum)` / `trivy (tor)`: vulnerabilidades HIGH/CRITICAL corrigíveis nas imagens que o `stack` construiu (nada vai para um registry).
 
 Fora deles, o CodeQL do GitHub analisa o código Go e os workflows; os alertas aparecem na aba *Security* e não seguram merges.
@@ -101,7 +101,7 @@ Quando sair uma release (ou um merge de segurança na `main`):
 cd /opt/dwforum && sudo git pull && sudo deploy/update.sh
 ```
 
-O `update.sh` faz o backup, reconstrói as imagens com as versões novas e só termina com sucesso quando os containers novos ficam saudáveis. Se a build falhar, o fórum antigo continua no ar. Se os containers novos não ficarem saudáveis, o comando falha. Para voltar à versão anterior: `sudo git checkout <tag anterior> && sudo deploy/update.sh`; depois, para voltar a seguir a `main`, use `sudo git checkout main`.
+O `update.sh` faz o backup, reconstrói as imagens com as versões novas e só termina com sucesso quando os containers novos ficam saudáveis e o Tor está alcançável na rede. Se a build falhar, o fórum antigo continua no ar. Se os containers novos não ficarem saudáveis, o comando falha. Para voltar à versão anterior: `sudo git checkout <tag anterior> && sudo deploy/update.sh`; depois, para voltar a seguir a `main`, use `sudo git checkout main`.
 
 O servidor nunca fala com o GitHub sozinho: um acesso regular deixaria o IP do servidor nos registros do GitHub, ligado a este repositório. O `git pull` manual é a única conexão, e só quando você decide.
 
@@ -152,7 +152,7 @@ scripts/check.sh                                # o mesmo do job `check` do CI
 scripts/stack-test.sh                           # sobe a stack inteira num projeto à parte e testa (Docker)
 ```
 
-`scripts/check.sh` faz as checagens rápidas: URLs externas, arquivos proibidos no git (`.env`, `*.db`, chaves do Tor, backups), `shellcheck`, `gofmt`, `go vet`, `go test -race` e, se instalado, `golangci-lint`. `scripts/stack-test.sh` constrói as duas imagens do zero, sobe a stack com volumes próprios (não toca no fórum que estiver rodando) e confere que os containers ficam saudáveis, que a página abre pelo socket, que dá para se cadastrar e postar, e que um backup restaurado volta ao estado certo.
+`scripts/check.sh` faz as checagens rápidas: URLs externas, arquivos proibidos no git (`.env`, `*.db`, chaves do Tor, backups), `shellcheck`, `gofmt`, `go vet`, `go test -race` e, se instalado, `golangci-lint`. `scripts/stack-test.sh` constrói as duas imagens do zero, sobe a stack com volumes próprios (não toca no fórum que estiver rodando) e confere que os containers ficam saudáveis, que a página abre pelo socket, que dá para se cadastrar e postar, que um backup restaurado volta ao estado certo e que o `deploy/update.sh` funciona.
 
 Sem Go instalado:
 

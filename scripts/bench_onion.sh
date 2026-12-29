@@ -18,21 +18,9 @@ tcurl() { curl --socks5-hostname "$SOCKS" -sS --compressed --max-time 120 "$@"; 
 
 FMT='%{http_code} connect:%{time_connect} ttfb:%{time_starttransfer} total:%{time_total} bytes:%{size_download}\n'
 
-# Older versions linked a separate stylesheet; current ones put it inside
-# the page, and this finds nothing.
-css=$(tcurl "$BASE/" | grep -o '/static/style\.css?v=[0-9]*' | head -n1)
-[ -n "$css" ] || echo "stylesheet: inside the page (no second request)"
-
-for path in / "/b/$BOARD" "/t/$THREAD" "/t/$THREAD?p=2" /login /register ${css:+"$css"}; do
+for path in / "/b/$BOARD" "/t/$THREAD" "/t/$THREAD?p=2" /login /register; do
   for run in 1 2; do
     printf '%-40s run%s ' "$path" "$run"
     tcurl -o /dev/null -w "$FMT" "$BASE$path" || echo "(failed)"
   done
 done
-
-# A first visit as the browser makes it: the page, then its stylesheet on the
-# same connection. The CSS line shows what the extra round trip costs.
-if [ -n "$css" ]; then
-  echo "first visit, one connection (HTML then CSS):"
-  tcurl -w "  %{url_effective} $FMT" -o /dev/null "$BASE/t/$THREAD" -o /dev/null "$BASE$css"
-fi

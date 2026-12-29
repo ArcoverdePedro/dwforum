@@ -312,7 +312,7 @@ func TestLoginInvalidNameNotStored(t *testing.T) {
 	ta := newTestApp(t, nil)
 	code, _ := ta.client().login(strings.Repeat("x", 300), "whatever123")
 	wantCode(t, code, 401, "invalid name")
-	if n := ta.a.loginLim.len(); n != 0 {
+	if n := len(ta.a.loginLim.fullAt); n != 0 {
 		t.Errorf("limiter stored an invalid name (%d keys)", n)
 	}
 }
@@ -334,7 +334,12 @@ func TestDeleteCascades(t *testing.T) {
 		t.Fatalf("setup: %d posts", n)
 	}
 	first := ta.count("SELECT MIN(id) FROM posts WHERE thread_id = 1")
-	admin.post(fmt.Sprintf("/admin/posts/%d/delete", first))
+	code, _ := admin.post(fmt.Sprintf("/admin/posts/%d/delete", first))
+	wantCode(t, code, 400, "delete a whole thread without confirm")
+	if n := ta.count("SELECT COUNT(*) FROM posts"); n != 2 {
+		t.Errorf("unconfirmed delete left %d posts, want 2", n)
+	}
+	admin.post(fmt.Sprintf("/admin/posts/%d/delete", first), "confirm", "yes")
 	if n := ta.count("SELECT COUNT(*) FROM posts"); n != 0 {
 		t.Errorf("deleting the opening post left %d posts", n)
 	}
@@ -357,8 +362,9 @@ func TestPostCooldownParallel(t *testing.T) {
 	c.register("eve")
 	c.csrf()
 	var wg sync.WaitGroup
-	for range 50 {
-		wg.Go(func() { c.post("/b/b", "title", "spam spam", "body", "x") })
+	for i := range 50 {
+		// Different texts: equal ones would count as one repeated click.
+		wg.Go(func() { c.post("/b/b", "title", "spam spam", "body", fmt.Sprint(i)) })
 	}
 	wg.Wait()
 	if n := ta.count("SELECT COUNT(*) FROM threads WHERE board_id = (SELECT id FROM boards WHERE slug = 'b')"); n != 1 {
@@ -858,7 +864,7 @@ func TestLoginLimitPerCircuit(t *testing.T) {
 
 // Sign-ups: one per circuit for a while, then a site-wide cap.
 func TestRegisterLimitPerCircuit(t *testing.T) {
-	ta := newTestApp(t, nil)
+	ta := newTestApp(t, func(a *app) { a.regLim = newLimiter(time.Minute, 1) })
 	a := ta.clientOn("c1")
 	a.register("ana")
 	code, _ := a.post("/register", "name", "ana2", "password", goodPW, "password2", goodPW)
@@ -979,7 +985,7 @@ func TestBcrypt2bHashes(t *testing.T) {
 // The circuit in the PROXY line reaches the rate limits through the real
 // server. If it got lost, every Tor visitor would share one sign-up bucket.
 func TestCircuitReachesLimits(t *testing.T) {
-	ta := newTestApp(t, nil)
+	ta := newTestApp(t, func(a *app) { a.regLim = newLimiter(time.Minute, 1) })
 	path := filepath.Join(ta.dir, "forum.sock")
 	ln, trust, err := listen("unix:" + path)
 	if err != nil {
@@ -1065,4 +1071,117 @@ func TestRequestTimeout(t *testing.T) {
 	rec := httptest.NewRecorder()
 	ta.h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx))
 	wantCode(t, rec.Code, http.StatusServiceUnavailable, "expired request")
+}
+
+// One circuit, trying as fast as loginLim lets it, must not be able to keep
+// an account's own limit empty: that would lock its owner out for good.
+func TestOneCircuitCannotLockAccount(t *testing.T) {
+	a := newTestApp(t, nil).a
+	if a.loginNameLim.every >= a.loginLim.every || a.loginNameLim.burst < 10 {
+		t.Errorf("one circuit tries every %v; the account refills every %v, burst %d",
+			a.loginLim.every, a.loginNameLim.every, a.loginNameLim.burst)
+	}
+}
+
+// Choosing a name that is taken must not block the next try.
+func TestRegisterAfterTakenName(t *testing.T) {
+	ta := newTestApp(t, nil)
+	ta.clientOn("c1").register("ana")
+	c := ta.clientOn("c2")
+	code, _ := c.post("/register", "name", "ana", "password", goodPW, "password2", goodPW)
+	wantCode(t, code, 409, "taken name")
+	c.register("bruna")
+}
+
+// A second click on a slow link sends the form again: one thread, one reply,
+// and both clicks land on it. The same text later, or by someone else, counts.
+func TestRepeatedPost(t *testing.T) {
+	ta := newTestApp(t, noLimits)
+	c := ta.client()
+	c.register("bia")
+	for range 2 {
+		code, body := c.post("/b/geral", "title", "um tópico", "body", "abre")
+		if code != 200 || !strings.Contains(body, "um tópico") {
+			t.Errorf("thread: %d", code)
+		}
+	}
+	for range 2 {
+		code, body := c.post("/t/1", "body", "resposta")
+		if code != 200 || !strings.Contains(body, "resposta") {
+			t.Errorf("reply: %d", code)
+		}
+	}
+	threads, posts := "SELECT COUNT(*) FROM threads", "SELECT COUNT(*) FROM posts"
+	if nt, np := ta.count(threads), ta.count(posts); nt != 1 || np != 2 {
+		t.Errorf("after double clicks: %d threads, %d posts; want 1, 2", nt, np)
+	}
+	other := ta.client()
+	other.register("caio")
+	other.post("/t/1", "body", "resposta")
+	c.post("/b/geral", "title", "outro tópico", "body", "abre")
+	ta.exec("UPDATE posts SET created_at = created_at - 120")
+	c.post("/t/1", "body", "resposta")
+	if nt, np := ta.count(threads), ta.count(posts); nt != 2 || np != 5 {
+		t.Errorf("real posts: %d threads, %d posts; want 2, 5", nt, np)
+	}
+}
+
+// A password reset while a login with the old password waits for its bcrypt
+// check: that login must not end up with a session.
+func TestResetDuringLogin(t *testing.T) {
+	ta := newTestApp(t, noLimits)
+	ta.client().register("eva")
+	c := ta.client()
+	c.csrf()
+	for range cap(ta.a.pwSlots) { // hold every slot: the login waits
+		ta.a.pwSlots <- struct{}{}
+	}
+	done := make(chan int, 1)
+	go func() { code, _ := c.login("eva", goodPW); done <- code }()
+	time.Sleep(200 * time.Millisecond) // it has read the old hash by now
+	hash, err := hashPassword("another password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setPassword(context.Background(), ta.a.writer, ta.count("SELECT id FROM users"), hash); err != nil {
+		t.Fatal(err)
+	}
+	for range cap(ta.a.pwSlots) {
+		<-ta.a.pwSlots
+	}
+	wantCode(t, <-done, 401, "old password after a reset")
+	if n := ta.count("SELECT COUNT(*) FROM sessions"); n != 0 {
+		t.Errorf("%d sessions survived the reset", n)
+	}
+}
+
+func TestVisibleText(t *testing.T) {
+	for s, want := range map[string]bool{
+		"abc": true, "olá": true, "日本語": true, "🙂🙂🙂": true, "a\u200bb": true,
+		"\u200b\u200b\u200b": false, "\u200b \u200b": false, "\u3164\u3164\u3164": false, "\u2800\u2800\u2800": false,
+	} {
+		if _, ok := cleanText(s, 3, 120); ok != want {
+			t.Errorf("cleanText(%+q) = %v, want %v", s, ok, want)
+		}
+	}
+	if _, ok := cleanText("", 0, 200); !ok {
+		t.Error("empty optional text refused")
+	}
+}
+
+// Pages past the last are a 404, numbers that overflow the offset included.
+func TestPagePastEnd(t *testing.T) {
+	ta := newTestApp(t, noLimits)
+	c := ta.client()
+	c.register("admin")
+	ta.exec("UPDATE users SET is_admin = 1")
+	c.post("/b/geral", "title", "tópico", "body", "oi")
+	for _, p := range []string{"/b/geral", "/t/1", "/admin"} {
+		code, _ := c.get(p + "?p=1")
+		wantCode(t, code, 200, p+" first page")
+		for _, n := range []string{"2", "9223372036854775807"} {
+			code, _ := c.get(p + "?p=" + n)
+			wantCode(t, code, 404, p+" page "+n)
+		}
+	}
 }

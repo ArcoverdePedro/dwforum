@@ -102,5 +102,4 @@ For platform-specific pipeline configurations, multi-region promotion workflows,
 ## Related Skills
 
 - `github-actions-templates` - For GitHub Actions implementation patterns and reusable workflows
-- `gitlab-ci-patterns` - For GitLab CI/CD pipeline implementation
 - `secrets-management` - For secrets handling in CI/CD pipelines

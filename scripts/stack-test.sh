@@ -1,8 +1,8 @@
 #!/bin/sh
 # Builds and starts the whole stack (docker-compose.yml) the way the server
 # does, then checks it: both containers healthy, a page served through the
-# Unix socket, a visitor who registers, posts and replies, and a backup that
-# restores. It uses its own compose project and
+# Unix socket, a visitor who registers, posts and replies, a backup that
+# restores, and the nightly deploy/update.sh. It uses its own compose project and
 # volumes, so it never touches a forum running on the same machine.
 #
 # usage: scripts/stack-test.sh [DIR]
@@ -85,6 +85,15 @@ check_page
 [ "$(make_admin after)" = created ] || fail "restore kept the account made after the backup"
 visitor read
 echo "restore: ok"
+
+echo "--- deploy/update.sh"
+# The script the server runs every night: backup, rebuild, restart.
+UPDATE_LOCAL_ONLY=1 deploy/update.sh
+dc run --rm -T probe sh -c 'ls /data/backup-[1-7].db' || fail "update.sh made no backup"
+visitor read
+dc exec -T tor wget -qO- http://127.0.0.1:9035/metrics | grep -q '^tor_hs_intro_established_count' ||
+  fail "Tor does not report the metric update.sh waits for"
+echo "update: ok"
 
 if [ $# -gt 0 ]; then
   mkdir -p "$1"
