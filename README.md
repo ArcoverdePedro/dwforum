@@ -14,6 +14,22 @@ Fórum minimalista para rodar como **serviço onion (Tor)**, feito para quase n�
 
 Requisitos: Linux com Docker e o plugin Compose. Em Debian/Ubuntu, ative também as atualizações automáticas do sistema (`apt install unattended-upgrades`).
 
+### Com as imagens prontas
+
+Só precisa de um arquivo; nada é compilado no servidor (imagens para `amd64`):
+
+```sh
+sudo mkdir -p /opt/dwforum && cd /opt/dwforum
+sudo curl -fsSLO https://raw.githubusercontent.com/ArcoverdePedro/dwforum/main/docker-compose.yml
+printf 'SUPERUSER=admin\nSUPERPASS=troque-esta-senha\n' | sudo tee .env >/dev/null && sudo chmod 600 .env && sudo nano .env
+sudo docker compose pull && sudo docker compose up -d
+sudo docker compose logs tor | grep onion                      # seu endereço .onion
+```
+
+São duas imagens, porque o fórum não tem rede e só o Tor fala com ele: `ghcr.io/arcoverdepedro/dwforum` e `ghcr.io/arcoverdepedro/dwforum-tor`. Baixar é anônimo, sem conta nem token. Assim não há backup automático: para tê-lo, use o clone do repositório (abaixo) com `FORUM_USE_IMAGES=true` no `.env`.
+
+### Construindo do código
+
 ```sh
 sudo git clone https://github.com/ArcoverdePedro/dwforum.git /opt/dwforum
 cd /opt/dwforum
@@ -73,6 +89,10 @@ Fora deles, o CodeQL do GitHub analisa o código Go e os workflows; os alertas a
 
 As versões do Go e do `golangci-lint` do CI vêm do `Dockerfile` e de `ci/tools/Dockerfile`, então o Dependabot atualiza as duas. Os pacotes do Alpine, incluindo o Tor, não têm versão fixa: vêm a cada build do zero.
 
+### Imagens prontas
+
+Depois que os testes passam na `main`, o `publish.yml` envia ao registro do GitHub (`ghcr.io`) exatamente as imagens que foram testadas, sem reconstruir. Toda terça ele testa e publica de novo, para trazer pacotes novos do Alpine e do Tor. Cada publicação tem a tag `latest` e uma fixa, `AAAA.MM.DD-commit`.
+
 ### Segurança da automação
 
 - **Espera de 7 dias** antes de aceitar uma versão nova, tempo em que a maioria das versões maliciosas é descoberta. Exceções: correções de segurança e imagens cuja data de publicação o registry não informa.
@@ -101,9 +121,17 @@ Quando sair uma release (ou um merge de segurança na `main`):
 cd /opt/dwforum && sudo git pull && sudo deploy/update.sh
 ```
 
-O `update.sh` faz o backup, reconstrói as imagens com as versões novas e só termina com sucesso quando os containers novos ficam saudáveis e o Tor está alcançável na rede. Se a build falhar, o fórum antigo continua no ar. Se os containers novos não ficarem saudáveis, o comando falha. Para voltar à versão anterior: `sudo git checkout <tag anterior> && sudo deploy/update.sh`; depois, para voltar a seguir a `main`, use `sudo git checkout main`.
+Com as imagens prontas (`FORUM_USE_IMAGES=true` no `.env`), em vez disso:
 
-O servidor nunca fala com o GitHub sozinho: um acesso regular deixaria o IP do servidor nos registros do GitHub, ligado a este repositório. O `git pull` manual é a única conexão, e só quando você decide.
+```sh
+cd /opt/dwforum && sudo deploy/update.sh pull
+```
+
+Nesse modo o timer diário só faz o backup, então as correções do Alpine e do Tor também só chegam quando você roda esse comando: rode pelo menos uma vez por mês. Se o servidor tem só o `docker-compose.yml`, use `sudo docker compose pull && sudo docker compose up -d --wait`. Para voltar a uma versão anterior, ponha `FORUM_TAG=<tag>` no `.env` e repita.
+
+O `update.sh` faz o backup, reconstrói (ou baixa) as imagens com as versões novas e só termina com sucesso quando os containers novos ficam saudáveis e o Tor está alcançável na rede. Se a build falhar, o fórum antigo continua no ar. Se os containers novos não ficarem saudáveis, o comando falha. Para voltar à versão anterior: `sudo git checkout <tag anterior> && sudo deploy/update.sh`; depois, para voltar a seguir a `main`, use `sudo git checkout main`.
+
+O servidor nunca fala com o GitHub sozinho: um acesso regular deixaria o IP do servidor nos registros do GitHub, ligado a este repositório. O `git pull` ou `update.sh pull` manual é a única conexão, e só quando você decide.
 
 **Servidor instalado antes de o repositório ser público (uma vez só).** A *deploy key* do servidor não é mais necessária, e sem ela o acesso deixa de identificar a sua conta:
 

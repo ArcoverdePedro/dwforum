@@ -1,10 +1,23 @@
 #!/bin/sh
 # Backs up the database, rebuilds the images and restarts what changed.
-# Run by forum-update.timer; safe to run by hand. It never talks to GitHub:
-# new code and new base images arrive only with a manual `git pull` (README,
-# "Aplicar no servidor"), after their PR was tested and merged into main.
+# Run by forum-update.timer; safe to run by hand. Without arguments it never
+# talks to GitHub: new versions arrive only by hand (README, "Aplicar no
+# servidor"), with `git pull` or, with FORUM_USE_IMAGES=true in .env, with
+#   deploy/update.sh pull   backup, download the ready-made images, restart
 set -eu
 cd "$(dirname "$0")/.."
+
+use_images=false
+if [ ! -f Dockerfile ] || grep -qsx 'FORUM_USE_IMAGES=true' .env; then use_images=true; fi
+case "${1:-}" in
+  "") ;;
+  pull)
+    # Otherwise tonight's timer would build the older code in this folder
+    # over the images just downloaded.
+    $use_images || { echo "update: set FORUM_USE_IMAGES=true in .env first" >&2; exit 1; }
+    ;;
+  *) echo "usage: $0 [pull]" >&2; exit 2 ;;
+esac
 
 # One backup per weekday (backup-1.db … backup-7.db): a mistake noticed a few
 # days late can still be undone.
@@ -20,7 +33,9 @@ fi
 # through git). What a rebuild does bring is the newest Alpine packages, Tor
 # included (`apk upgrade`, not version-pinned): Mondays from scratch, so those
 # security fixes arrive within a week.
-if [ "$(date +%u)" = 1 ]; then
+if $use_images; then
+  [ "${1:-}" != pull ] || docker compose pull --quiet
+elif [ "$(date +%u)" = 1 ]; then
   docker compose build --quiet --pull --no-cache
 else
   docker compose build --quiet --pull

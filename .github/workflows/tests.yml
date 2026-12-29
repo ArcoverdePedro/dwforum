@@ -10,6 +10,8 @@ on:
   # Started every day by dev-flow.yml on dev: new CVEs and new Alpine packages
   # appear without any change in the repository.
   workflow_dispatch:
+  # publish.yml, weekly on main.
+  workflow_call:
 
 permissions:
   contents: read
@@ -17,7 +19,7 @@ permissions:
 # A newer push to the same branch or PR cancels the run still going: when
 # several PRs land in dev together, only the last run goes to the end.
 concurrency:
-  group: tests-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
