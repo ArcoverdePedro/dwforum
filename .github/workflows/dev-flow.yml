@@ -1,43 +1,49 @@
 # The update flow around the tests (README, "Atualizações automáticas (CI)"):
 #
-#   Dependabot PR -> dev --tests--> merged into dev if labelled automerge
-#                                   (by dependabot-automerge.yml)
-#   daily: tests on dev if its tip is new (every Thursday in any case)
-#     passed -> open/update the dev -> main PR (merged by hand)
-#     failed -> issue "Testes da branch dev falharam"
+#   Dependabot PR --tests passed--> merged (dev; security updates: main)
+#                 --tests failed--> stays open for a person
+#   daily: full tests on dev; once a month this also opens the dev -> main PR
+#   tests passed on dev -> the open dev -> main PR, if any, goes to main
+#   tests failed on dev -> issue "Testes da branch dev falharam"
 #   tests passed on main -> main is brought into dev
 #
 # Runs from main's copy of this file and of ci/automation.sh, never from a
-# PR's: it holds a token that can write.
+# PR's. Pushes use the deploy key in the `automation` environment, which only
+# jobs running on main can read: GITHUB_TOKEN may not change workflow files,
+# and its pushes start no tests.
 name: dev-flow
 
 on:
-  workflow_run:
+  # Safe here: only runs of this repository's own branches are acted on, and
+  # no code from the tested commit is executed.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: [tests]
     types: [completed]
   schedule:
-    - cron: "0 7 * * *" # daily, 07:00 UTC: after Monday's Dependabot PRs merged
+    - cron: "17 7 * * *" # daily; off the hour, when GitHub delays schedules
   workflow_dispatch:
 
 permissions: {}
 
 jobs:
-  report:
-    # Runs of dev itself (push or started by retest), not PRs from a branch
-    # that happens to be called dev.
+  # A finished run of tests.yml on dev, on main or on a Dependabot PR.
+  after-tests:
     if: >-
       github.event_name == 'workflow_run'
-      && github.event.workflow_run.head_branch == 'dev'
-      && github.event.workflow_run.event != 'pull_request'
       && github.event.workflow_run.head_repository.full_name == github.repository
       && contains(fromJSON('["success", "failure"]'), github.event.workflow_run.conclusion)
+      && (
+        (github.event.workflow_run.event == 'pull_request'
+          && github.event.workflow_run.conclusion == 'success'
+          && startsWith(github.event.workflow_run.head_branch, 'dependabot/'))
+        || (github.event.workflow_run.event != 'pull_request'
+          && contains(fromJSON('["dev", "main"]'), github.event.workflow_run.head_branch))
+      )
     runs-on: ubuntu-24.04
-    # One at a time: each edits the same PR and issue. A newer pending run
-    # replaces an older one, which is fine: only dev's tip gets reported.
-    concurrency:
-      group: dev-flow-report
+    timeout-minutes: 10
+    environment: automation
     permissions:
-      contents: read
+      contents: write # releases
       issues: write
       pull-requests: write
     steps:
@@ -45,82 +51,36 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
-          # ci/automation.sh fetches main and dev again; private repository.
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-          SHA: ${{ github.event.workflow_run.head_sha }}
-          RESULT: ${{ github.event.workflow_run.conclusion }}
-        run: |
-          if [ "$RESULT" = success ]; then
-            ci/automation.sh dev-passed "$SHA"
-          else
-            ci/automation.sh dev-failed "$SHA"
-          fi
-
-  # GitHub Free has no auto-merge for private repositories, so this merges
-  # the Dependabot PRs labelled automerge once their tests passed.
-  merge-dependabot:
-    if: >-
-      github.event_name == 'workflow_run'
-      && github.event.workflow_run.event == 'pull_request'
-      && github.event.workflow_run.conclusion == 'success'
-      && github.event.workflow_run.head_repository.full_name == github.repository
-      && startsWith(github.event.workflow_run.head_branch, 'dependabot/')
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-      pull-requests: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          AUTOMATION_KEY: ${{ secrets.AUTOMATION_KEY }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
           SHA: ${{ github.event.workflow_run.head_sha }}
-        run: ci/automation.sh merge-dependabot "$BRANCH" "$SHA"
+          RESULT: ${{ github.event.workflow_run.conclusion }}
+        run: ci/automation.sh after-tests "$BRANCH" "$SHA" "$RESULT"
 
-  sync-dev:
-    if: >-
-      github.event_name == 'workflow_run'
-      && github.event.workflow_run.head_branch == 'main'
-      && github.event.workflow_run.event == 'push'
-      && github.event.workflow_run.conclusion == 'success'
+  daily:
+    if: github.event_name != 'workflow_run' && github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: automation
     concurrency:
-      group: dev-flow-sync
+      group: dev-flow-daily
     permissions:
-      contents: write
+      actions: write # start and rerun tests
+      contents: write # releases
+      issues: write
       pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
-          # ci/automation.sh fetches main and dev again; private repository.
+          persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-          SHA: ${{ github.event.workflow_run.head_sha }}
-        run: ci/automation.sh sync-dev "$SHA"
-
-  retest-dev:
-    if: github.event_name != 'workflow_run'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      actions: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          # ci/automation.sh fetches main and dev again; private repository.
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: ci/automation.sh retest-dev
+          AUTOMATION_KEY: ${{ secrets.AUTOMATION_KEY }}
+        run: ci/automation.sh daily

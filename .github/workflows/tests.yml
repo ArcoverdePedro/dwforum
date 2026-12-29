@@ -7,8 +7,8 @@ on:
   pull_request:
   push:
     branches: [main, dev]
-  # Started by dev-flow.yml for dev: merges done with GitHub's own token
-  # (Dependabot auto-merge, main -> dev sync) start no workflow by themselves.
+  # Started every day by dev-flow.yml on dev: new CVEs and new Alpine packages
+  # appear without any change in the repository.
   workflow_dispatch:
 
 permissions:
@@ -22,43 +22,65 @@ concurrency:
 
 jobs:
   # gofmt, go vet, tests with the race detector, golangci-lint, shell
-  # scripts, forbidden files, external URLs; then known vulnerabilities and
-  # the CI config. One job: each job is billed by the whole minute.
+  # scripts, forbidden files, external URLs.
   check:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # The Go of the Dockerfile's build image, so Dependabot updates both
       # with one PR.
-      - id: go
-        run: echo "version=$(sed -n 's/^FROM golang:\([0-9.]*\)-.*/\1/p' Dockerfile)" >> "$GITHUB_OUTPUT"
+      - id: versions
+        run: |
+          {
+            echo "go=$(sed -n 's/^FROM golang:\([0-9.]*\)-.*/\1/p' Dockerfile)"
+            echo "golangci=$(sed -n 's/^FROM golangci\/golangci-lint:\(v[0-9.]*\).*/\1/p' ci/tools/Dockerfile)"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ steps.go.outputs.version }}
+          go-version: ${{ steps.versions.outputs.go }}
           cache-dependency-path: go.sum
       - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
-          version: v2.15.0
+          version: ${{ steps.versions.outputs.golangci }}
           install-only: true
       - run: command -v shellcheck || { sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck; }
       # CI=true: a missing tool fails instead of being skipped.
       - run: scripts/check.sh
+
+  # Known vulnerabilities, and the CI's own configuration.
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: versions
+        run: echo "go=$(sed -n 's/^FROM golang:\([0-9.]*\)-.*/\1/p' Dockerfile)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.versions.outputs.go }}
+          cache: false # the check job owns the cache; two writers would race
       # Known vulnerabilities in the Go modules and the standard library that
       # the code actually calls. govulncheck's version is pinned in go.mod.
       - run: go tool govulncheck ./...
-      # The workflows and dependabot.yml against their schemas.
+      # The workflows and dependabot.yml: schemas, then security (unpinned
+      # actions, script injection, excessive permissions).
       - run: |
           python3 -m venv /tmp/venv
           /tmp/venv/bin/pip install --quiet --disable-pip-version-check -r ci/lint-requirements.txt
           /tmp/venv/bin/check-jsonschema --builtin-schema vendor.github-workflows .github/workflows/*.yml
           /tmp/venv/bin/check-jsonschema --builtin-schema vendor.dependabot .github/dependabot.yml
+          /tmp/venv/bin/zizmor --offline .github
 
   # Secrets in git: the new commits of a PR or push, the whole history when
-  # started by hand or by dev-flow (weekly retest of dev).
+  # started by hand or by dev-flow (daily, on dev).
   gitleaks:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -77,6 +99,7 @@ jobs:
   # a registry.
   stack:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -92,6 +115,7 @@ jobs:
   trivy:
     needs: stack
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:

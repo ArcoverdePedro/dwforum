@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds and starts the whole stack (docker-compose.yml) the way the server
 # does, then checks it: both containers healthy, a page served through the
-# Unix socket, and a backup that restores. It uses its own compose project and
+# Unix socket, a visitor who registers, posts and replies, and a backup that
+# restores. It uses its own compose project and
 # volumes, so it never touches a forum running on the same machine.
 #
 # usage: scripts/stack-test.sh [DIR]
@@ -39,6 +40,9 @@ check_page() {
   echo "GET / -> 200, Geral listed"
 }
 
+# A visitor in the real container (ci/stack-test/visitor.sh).
+visitor() { dc run --rm -T probe sh -s -- "$1" < ci/stack-test/visitor.sh || fail "visitor $1"; }
+
 # Prints what -make-admin did: "created" or "existing".
 make_admin() {
   out=$(dc exec -T forum /forum -make-admin "$1")
@@ -61,6 +65,9 @@ for s in forum tor; do
 done
 check_page
 
+echo "--- register, post, reply"
+visitor post
+
 echo "--- backup and restore"
 # One account before the backup and one after: a real restore brings back the
 # first and loses the second.
@@ -76,6 +83,7 @@ dc up -d --wait --wait-timeout 300
 check_page
 [ "$(make_admin before)" = existing ] || fail "restore lost the account made before the backup"
 [ "$(make_admin after)" = created ] || fail "restore kept the account made after the backup"
+visitor read
 echo "restore: ok"
 
 if [ $# -gt 0 ]; then

@@ -1,186 +1,259 @@
 #!/bin/sh
 # GitHub automation run by .github/workflows/dev-flow.yml.
 #
-#   dev-passed SHA  tests passed on dev at SHA: close the failure issue, open
-#                   or update the dev -> main PR (only if dev's tree differs
-#                   from main's)
-#   dev-failed SHA  tests failed on dev at SHA: open the failure issue, or
-#                   comment on it
-#   sync-dev SHA    tests passed on main at SHA: bring main into dev through
-#                   a PR merged at once (creates dev the first time)
-#   merge-dependabot BRANCH SHA
-#                   tests passed on a PR from BRANCH at SHA: merge it into dev
-#                   if Dependabot opened it and dependabot-automerge.yml
-#                   labelled it automerge (GitHub Free has no auto-merge)
-#   retest-dev      daily: run the tests on dev when its tip was not tested
-#                   yet (merges done by GitHub's own token start no workflow),
-#                   and every Thursday in any case
+#   after-tests BRANCH SHA success|failure
+#       tests.yml finished on BRANCH at SHA:
+#         dependabot/*  merge its PR
+#         main          bring main into dev (creates dev the first time)
+#         dev           passed: close the failure issue and, if a dev -> main
+#                       PR is open, move main to SHA and publish a release;
+#                       failed: open or update the failure issue
+#   daily
+#       retry Dependabot PRs left behind, open the monthly dev -> main PR when
+#       due, run the tests on dev and act on the result as above
 #
-# Needs git, gh and jq (all on GitHub's runners), GH_TOKEN and GH_REPO.
+# Needs git, gh, jq and ssh (all on GitHub's runners), GH_TOKEN, GH_REPO, and
+# AUTOMATION_KEY: the private half of the write deploy key (ci/setup-github.sh).
 set -eu
 
 : "${GH_TOKEN:?GH_TOKEN is not set}"
 : "${GH_REPO:?GH_REPO is not set}"
+: "${AUTOMATION_KEY:?AUTOMATION_KEY is not set: run ci/setup-github.sh once}"
 ISSUE_TITLE="Testes da branch dev falharam"
-RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/$GH_REPO/actions/runs/${RUN_ID:-$GITHUB_RUN_ID}"
+SERVER="${GITHUB_SERVER_URL:-https://github.com}"
+RUN_URL="$SERVER/$GH_REPO/actions/runs/${RUN_ID:-$GITHUB_RUN_ID}"
+BOT="41898282+github-actions[bot]@users.noreply.github.com"
+export GIT_AUTHOR_NAME="github-actions[bot]" GIT_AUTHOR_EMAIL="$BOT"
+export GIT_COMMITTER_NAME="github-actions[bot]" GIT_COMMITTER_EMAIL="$BOT"
 
-# The branch's tip, or nothing if it does not exist. Only on success: on a
-# 404, gh prints the error body to stdout and skips --jq.
-branch_sha() {
-  if sha=$(gh api "repos/$GH_REPO/branches/$1" --jq .commit.sha 2>/dev/null); then
-    echo "$sha"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# push REFSPEC...: all or nothing, with the deploy key. Unlike GITHUB_TOKEN it
+# may change workflow files, and what it pushes gets tested.
+push() {
+  if [ ! -f "$tmp/key" ]; then
+    (umask 077 && printf '%s\n' "$AUTOMATION_KEY" > "$tmp/key")
+    gh api meta --jq '.ssh_keys[] | "github.com " + .' > "$tmp/known_hosts"
   fi
-}
-
-# Number of the open failure issue, or nothing.
-open_issue() {
-  gh issue list --state open --search "in:title \"$ISSUE_TITLE\"" --json number,title |
-    jq -r --arg t "$ISSUE_TITLE" '[.[] | select(.title == $t)][0].number // empty'
-}
-
-close_issue() {
-  n=$(open_issue)
-  [ -n "$n" ] || return 0
-  gh issue close "$n" --comment "Voltou a passar: $RUN_URL ($1)."
-  echo "closed issue #$n"
-}
-
-# An older run must not overwrite what a newer one reported.
-require_dev_tip() {
-  tip=$(branch_sha dev)
-  if [ "$tip" != "$1" ]; then
-    echo "dev moved on to $tip; its own run will report"
-    exit 0
-  fi
+  GIT_SSH_COMMAND="ssh -i $tmp/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$tmp/known_hosts" \
+    git push --quiet --atomic "git@github.com:$GH_REPO.git" "$@"
 }
 
 fetch() { git fetch --quiet origin "+refs/heads/$1:refs/remotes/origin/$1"; }
+tip() { git rev-parse --verify --quiet "refs/remotes/origin/$1"; }
+is_ancestor() { git merge-base --is-ancestor "$1" "$2"; }
 
-dev_passed() {
-  require_dev_tip "$1"
-  close_issue "$1"
-  fetch main
-  fetch dev
-  # Compare trees, not commits: after a sync dev has merge commits that main
-  # lacks, but nothing to review.
-  if git diff --quiet origin/main origin/dev; then
-    echo "dev has the same files as main: no PR needed"
-    return 0
-  fi
-  commits=$(git log --no-merges --format='- %h %s' origin/main..origin/dev)
-  body=$(cat <<EOF
-Atualizações testadas na branch \`dev\`.
-
-**Testes:** $RUN_URL
-
-**Commits:**
-$commits
-
----
-- Use **Create a merge commit** (não squash nem rebase): a \`dev\` e a \`main\` precisam manter o mesmo histórico.
-- Depois do merge, **atualize o servidor à mão**: \`cd /opt/dwforum && sudo git pull && sudo deploy/update.sh\`
-EOF
-)
-  pr=$(gh pr list --state open --base main --head dev --json number --jq '.[0].number // empty')
-  if [ -n "$pr" ]; then
-    gh pr edit "$pr" --body "$body" >/dev/null
-    echo "updated PR #$pr"
-  else
-    gh pr create --base main --head dev --title "Atualizações da dev" --body "$body"
-  fi
+# merge_into BASE SHA MESSAGE [git merge options]: merge SHA and push. Returns
+# 1 on a conflict. Another job may push to BASE meanwhile: start again then.
+merge_into() {
+  base=$1 sha=$2 msg=$3
+  shift 3
+  for try in 1 2 3 4 5; do
+    fetch "$base"
+    if is_ancestor "$sha" "origin/$base"; then
+      echo "$base already contains $sha"
+      return 0
+    fi
+    rm -rf "$tmp/tree"
+    git worktree prune
+    git worktree add --quiet --detach "$tmp/tree" "origin/$base"
+    git -C "$tmp/tree" merge --quiet "$@" -m "$msg" "$sha" || return 1
+    if push "$(git -C "$tmp/tree" rev-parse HEAD):refs/heads/$base"; then
+      echo "merged $sha into $base"
+      return 0
+    fi
+    echo "push to $base refused (attempt $try)" >&2
+    sleep $((try * 3))
+  done
+  echo "could not push to $base" >&2
+  exit 1
 }
 
-dev_failed() {
-  require_dev_tip "$1"
-  text="Os testes falharam na branch dev, commit $1: $RUN_URL"
-  n=$(open_issue)
-  if [ -n "$n" ]; then
-    gh issue comment "$n" --body "Falhou de novo. $text"
-    echo "commented on issue #$n"
-  else
-    gh issue create --title "$ISSUE_TITLE" --body "$text
-
-Enquanto esta issue estiver aberta, o PR \`dev → main\` não é atualizado. Ela fecha sozinha quando a \`dev\` voltar a passar."
-  fi
+# Number of the open PR from HEAD into BASE, or nothing.
+open_pr() {
+  gh pr list --state open --head "$1" --base "$2" --json number,isCrossRepository \
+    --jq '[.[] | select(.isCrossRepository | not)][0].number // empty'
 }
 
-sync_dev() {
-  main=$1
-  if [ "$(branch_sha main)" != "$main" ]; then
-    echo "main moved on; its own run will sync"
-    return 0
-  fi
-  if [ -z "$(branch_sha dev)" ]; then
-    gh api "repos/$GH_REPO/git/refs" -f ref=refs/heads/dev -f sha="$main" >/dev/null
-    echo "created dev from main"
-    return 0
-  fi
-  fetch dev
-  if git merge-base --is-ancestor "$main" origin/dev; then
-    echo "dev already contains main"
-    return 0
-  fi
-  # Through a PR, not a push: dev only takes commits whose tests passed, and
-  # these just passed on main.
-  pr=$(gh pr list --state open --base dev --head main --json number --jq '.[0].number // empty')
-  if [ -z "$pr" ]; then
-    url=$(gh pr create --base dev --head main --title "Sincronizar main → dev" \
-      --body "Traz para a \`dev\` o que entrou na \`main\`. Feito pela automação; testes da main: $RUN_URL")
-    pr=${url##*/}
-  fi
-  if ! gh pr merge "$pr" --merge; then
-    echo "could not merge PR #$pr (conflict?): merge main into dev by hand" >&2
-    exit 1
-  fi
-  echo "merged main into dev (PR #$pr)"
+open_issue() {
+  gh issue list --state open --limit 100 --json number,title |
+    jq -r --arg t "$ISSUE_TITLE" '[.[] | select(.title == $t)][0].number // empty'
 }
 
 merge_dependabot() {
   branch=$1 sha=$2
-  # gh shows Dependabot as app/dependabot.
-  pr=$(gh pr list --state open --base dev --head "$branch" --json number,headRefOid,author,labels |
-    jq -r --arg sha "$sha" '[.[] | select(.author.login == "app/dependabot" or .author.login == "dependabot[bot]")
-      | select(.headRefOid == $sha) | select(any(.labels[]; .name == "automerge"))][0].number // empty')
+  # gh shows Dependabot as app/dependabot. Same head as tested, or its own run
+  # will come.
+  pr=$(gh pr list --state open --head "$branch" --json number,title,headRefOid,baseRefName,author,isCrossRepository |
+    jq -c --arg sha "$sha" '[.[] | select(.author.login == "app/dependabot" and .headRefOid == $sha
+      and (.isCrossRepository | not) and (.baseRefName == "dev" or .baseRefName == "main"))][0] // empty')
   if [ -z "$pr" ]; then
-    echo "no open, labelled Dependabot PR into dev at $sha: nothing to merge"
+    echo "no open Dependabot PR at $sha: nothing to merge"
     return 0
   fi
-  # --match-head-commit: refused if a commit came in after these tests.
-  gh pr merge "$pr" --merge --match-head-commit "$sha"
-  echo "merged Dependabot PR #$pr into dev"
+  n=$(printf '%s' "$pr" | jq -r .number)
+  git fetch --quiet origin "$sha"
+  if ! merge_into "$(printf '%s' "$pr" | jq -r .baseRefName)" "$sha" \
+    "$(printf '%s' "$pr" | jq -r '"\(.title) (#\(.number))"')" --no-ff; then
+    echo "PR #$n conflicts: Dependabot rebases it, and its new tests bring it back here"
+    return 0
+  fi
+  # GitHub marks the PR merged by itself; only then is the branch useless.
+  for _ in 1 2 3 4 5 6; do
+    if [ "$(gh pr view "$n" --json state --jq .state)" = MERGED ]; then
+      push ":refs/heads/$branch" || true
+      return 0
+    fi
+    sleep 5
+  done
 }
 
-retest_dev() {
-  dev=$(branch_sha dev)
-  [ -n "$dev" ] || { echo "no dev branch yet"; return 0; }
-  # Thursdays always: new CVEs and new Alpine packages appear without any
-  # change in the repository.
-  if [ "$(date -u +%u)" != 4 ]; then
-    fetch main
-    fetch dev
-    if git diff --quiet origin/main origin/dev; then
-      echo "dev has the same files as main, which is tested on every merge"
-      return 0
-    fi
-    # A failed tip counts as tested too: it stays failed until dev changes,
-    # and testing it again every day would only repeat the issue comment.
-    # A cancelled run does not count.
-    tested=$(gh run list --workflow tests.yml --branch dev --commit "$dev" --json conclusion \
-      --jq '[.[] | select(.conclusion == "success" or .conclusion == "failure")] | length')
-    if [ "$tested" -gt 0 ]; then
-      echo "dev $dev was already tested"
-      return 0
-    fi
+# Dependabot PRs whose moment passed: tests green but not merged (a job here
+# failed), or red only once (perhaps the network): one more try.
+sweep_dependabot() {
+  gh pr list --state open --author app/dependabot --limit 100 --json headRefName,headRefOid \
+    --jq '.[] | "\(.headRefName) \(.headRefOid)"' > "$tmp/prs"
+  while read -r branch sha; do
+    run=$(gh run list --workflow tests.yml --commit "$sha" --event pull_request --limit 1 \
+      --json databaseId,conclusion,attempt --jq '.[] | "\(.conclusion) \(.attempt) \(.databaseId)"')
+    case "$run" in
+      "success "*) merge_dependabot "$branch" "$sha" < /dev/null ;;
+      "failure 1 "*) gh run rerun "${run##* }" --failed < /dev/null || true ;;
+    esac
+  done < "$tmp/prs"
+}
+
+sync_dev() {
+  main=$1
+  fetch main
+  if [ "$(tip main)" != "$main" ]; then
+    echo "main moved on; its own run will sync"
+    return 0
   fi
+  if ! fetch dev; then
+    push "$main:refs/heads/dev"
+    echo "created dev from main"
+    return 0
+  fi
+  if ! merge_into dev "$main" "Merge main into dev"; then
+    [ -n "$(open_pr main dev)" ] || gh pr create --base dev --head main --title "Sincronizar main → dev" \
+      --body "A \`main\` e a \`dev\` mudaram as mesmas linhas, e a automação não resolve conflitos. Resolva aqui e faça o merge com **Create a merge commit**."
+  fi
+}
+
+# Moves main to SHA, exactly the commit that was tested, and tags it.
+promote() {
+  sha=$1
+  if ! is_ancestor origin/main "$sha"; then
+    echo "dev lacks commits of main: bringing them in; the tests of that decide"
+    sync_dev "$(tip main)"
+    return 0
+  fi
+  tag="v$(date -u +%Y.%m.%d)-$(git rev-parse --short=7 "$sha")"
+  push "$sha:refs/heads/main" "$sha:refs/tags/$tag"
+  gh release create "$tag" --verify-tag --generate-notes --title "$tag"
+  echo "main is now $sha ($tag)"
+}
+
+dev_passed() {
+  n=$(open_issue)
+  [ -z "$n" ] || gh issue close "$n" --comment "Voltou a passar: $RUN_URL ($1)."
+  fetch main
+  if [ -n "$(open_pr dev main)" ]; then
+    promote "$1"
+  else
+    echo "dev passed; no dev -> main PR open, so it waits for the monthly one"
+  fi
+}
+
+dev_failed() {
+  body="Os testes falharam na branch dev, commit $1: $RUN_URL
+
+Enquanto a \`dev\` não voltar a passar, nada dela vai para a \`main\`. Esta issue fecha sozinha."
+  n=$(open_issue)
+  # Edited, not commented on: one notification per problem, not one per day.
+  if [ -n "$n" ]; then
+    gh issue edit "$n" --body "$body"
+  else
+    gh issue create --title "$ISSUE_TITLE" --body "$body"
+  fi
+}
+
+dev_result() {
+  fetch dev
+  # An older run must not overwrite what a newer one reported.
+  if [ "$(tip dev)" != "$1" ]; then
+    echo "dev moved on; its own run will report"
+    return 0
+  fi
+  case "$2" in
+    success) dev_passed "$1" ;;
+    failure) dev_failed "$1" ;;
+    *) echo "tests on dev ended as '$2': a newer run took over" ;;
+  esac
+}
+
+# Once per calendar month, on the first day dev has something new. The last
+# release tells when that was, so a schedule GitHub skipped loses nothing.
+open_monthly_pr() {
+  if git diff --quiet origin/main origin/dev; then
+    echo "dev has the same files as main"
+    return 0
+  fi
+  git fetch --quiet --tags origin
+  if [ -n "$(git tag --list "v$(date -u +%Y.%m).*")" ]; then
+    echo "main was already updated this month"
+    return 0
+  fi
+  [ -z "$(open_pr dev main)" ] || return 0
+  gh pr create --base main --head dev --title "Atualização mensal: dev → main" --body "Aberto pela automação, que agora testa a \`dev\` inteira.
+
+- **Passou:** a \`main\` avança para o commit testado, este PR fecha como *merged* e sai uma release com a lista do que mudou.
+- **Falhou:** este PR fica aberto. Corrija a \`dev\`; assim que os testes dela passarem, o resto acontece sozinho.
+
+Se preferir que nada vá para a \`main\` agora, feche o PR (ele é reaberto no dia seguinte)."
+}
+
+daily() {
+  # In a public repository GitHub turns schedules off after 60 days without
+  # activity; enabling the workflow again restarts that count.
+  gh api -X PUT "repos/$GH_REPO/actions/workflows/dev-flow.yml/enable"
+  sweep_dependabot
+  fetch main
+  fetch dev || { sync_dev "$(tip main)"; return 0; }
+  open_monthly_pr
+
+  # Waited for here: a run started with GITHUB_TOKEN triggers no workflow_run
+  # when it ends.
+  runs() { gh run list --workflow tests.yml --branch dev --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // 0'; }
+  last=$(runs)
   gh workflow run tests.yml --ref dev
-  echo "started the tests on dev $dev"
+  id=$last
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    sleep 5
+    id=$(runs)
+    [ "$id" = "$last" ] || break
+  done
+  [ "$id" != "$last" ] || { echo "the tests on dev did not start" >&2; exit 1; }
+  gh run watch "$id" --interval 20 >/dev/null
+  RUN_URL="$SERVER/$GH_REPO/actions/runs/$id"
+  result=$(gh run view "$id" --json headSha,conclusion --jq '"\(.headSha) \(.conclusion)"')
+  echo "tests on dev: $result ($RUN_URL)"
+  dev_result "${result% *}" "${result#* }"
+}
+
+after_tests() {
+  case "$1 $3" in
+    "dev "*) dev_result "$2" "$3" ;;
+    "main success") sync_dev "$2" ;;
+    "dependabot/"*" success") merge_dependabot "$1" "$2" ;;
+    *) echo "nothing to do for $1: $3" ;;
+  esac
 }
 
 case "${1:-}" in
-  dev-passed) dev_passed "$2" ;;
-  dev-failed) dev_failed "$2" ;;
-  sync-dev) sync_dev "$2" ;;
-  merge-dependabot) merge_dependabot "$2" "$3" ;;
-  retest-dev) retest_dev ;;
-  *) echo "usage: $0 dev-passed SHA | dev-failed SHA | sync-dev SHA | merge-dependabot BRANCH SHA | retest-dev" >&2; exit 2 ;;
+  after-tests) after_tests "$2" "$3" "$4" ;;
+  daily) daily ;;
+  *) echo "usage: $0 after-tests BRANCH SHA RESULT | daily" >&2; exit 2 ;;
 esac

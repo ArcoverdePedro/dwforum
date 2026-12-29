@@ -14,20 +14,9 @@ Fórum minimalista para rodar como **serviço onion (Tor)**, feito para quase n�
 
 Requisitos: Linux com Docker e o plugin Compose. Em Debian/Ubuntu, ative também as atualizações automáticas do sistema (`apt install unattended-upgrades`).
 
-O repositório é privado, então o servidor usa uma chave só de leitura, que vale para este repositório e nada mais (*deploy key*). Crie a chave e cadastre a parte pública no GitHub antes de clonar:
-
 ```sh
-sudo install -d -m 700 /root/.ssh
-sudo ssh-keygen -t ed25519 -N '' -C dwforum-server -f /root/.ssh/dwforum_deploy
-sudo cat /root/.ssh/dwforum_deploy.pub   # cole em Settings → Deploy keys → Add deploy key (sem "Allow write access")
-```
-
-Depois:
-
-```sh
-KEY='ssh -i /root/.ssh/dwforum_deploy -o IdentitiesOnly=yes'
-sudo GIT_SSH_COMMAND="$KEY" git clone git@github.com:<seu-usuario>/dwforum.git /opt/dwforum
-cd /opt/dwforum && sudo git config core.sshCommand "$KEY"   # o git pull das atualizações usa a mesma chave
+sudo git clone https://github.com/ArcoverdePedro/dwforum.git /opt/dwforum
+cd /opt/dwforum
 sudo cp .env.example .env && sudo nano .env               # defina SUPERUSER e SUPERPASS (admin)
 sudo docker compose up -d --build                           # constrói e sobe (alguns minutos na 1ª vez)
 sudo docker compose logs tor | grep onion                      # seu endereço .onion
@@ -52,115 +41,80 @@ O timer diário faz um backup e reconstrói as imagens; às segundas, do zero, p
 
 ## Atualizações automáticas (CI)
 
-O código fica num repositório **privado no GitHub**, e o GitHub Actions faz os testes e a manutenção. O Dependabot atualiza as dependências sozinho, mas **nada chega na `main` sem passar por você**. Ele abre PRs para a branch `dev`; a `dev` inteira é testada; e só então sai um PR `dev → main` para você revisar. Nenhum servidor fala com o GitHub: aplicar uma atualização no servidor é sempre manual.
+O código fica num repositório **público no GitHub**, e o GitHub Actions testa e atualiza tudo sozinho. Você só entra quando algum teste falha. O que passa nos testes é juntado na branch `dev`; uma vez por mês a `dev` inteira é testada de novo e vai para a `main`, com uma release listando o que mudou. O servidor nunca fala com o GitHub sozinho: aplicar uma atualização nele continua manual.
 
 ```
-Dependabot (segunda, 05:00 UTC; alertas de segurança na hora)
-   └─ PR para a dev (módulos Go, imagens Docker, actions, pip; versões com 7+ dias)
-        └─ testes completos no PR (tests.yml)
-             └─ passou: merge automático na dev (módulos Go e pip, minor/patch; dev-flow.yml)
-                ou espera você (imagens Docker, actions, major)
-                  └─ todo dia, 07:00 UTC (dev-flow.yml): testes completos na dev, se ela mudou
-                     (às quintas, mesmo sem mudança: CVEs novos, pacotes novos do Alpine)
-                       ├─ passou → abre/atualiza o PR dev → main  ← você revisa e faz o merge
-                       └─ falhou → issue "Testes da branch dev falharam" (fecha sozinha quando volta a passar)
+Dependabot (dias úteis, 05:00 UTC; versões com 7+ dias) → PR para a dev → testes completos
+   ├─ passou → merge automático na dev (qualquer tipo: Go, Docker, actions, pip, major)
+   └─ falhou → tenta mais uma vez no dia seguinte; se falhar de novo, o PR fica aberto para você
 
-alerta de segurança → PR direto para a main (regra do GitHub) → testes → espera você
-merge na main → testes → a main é trazida para a dev (PR main → dev, mesclado pela automação)
+todo dia, 07:17 UTC → testes completos na dev (CVEs novos, pacotes novos do Alpine)
+   └─ falhou → issue "Testes da branch dev falharam" (fecha sozinha quando volta a passar)
+
+uma vez por mês, junto com o teste diário → PR dev → main
+   ├─ passou → a main avança para o commit testado + tag e release (vAAAA.MM.DD-commit)
+   └─ falhou → o PR fica aberto; quando a dev voltar a passar, ele entra sozinho
+
+alerta de segurança → PR direto para a main (regra do GitHub) → passou → merge na hora
+mudança na main → testes → a main é trazida para a dev (se houver conflito, abre um PR para você)
 ```
 
-Por que os testes da `dev` rodam pelo agendamento diário, e não logo depois de cada merge: um merge feito pelo token do próprio GitHub Actions (o merge automático do Dependabot, a sincronização main → dev) não dispara workflows. O agendamento confere todo dia se a ponta da `dev` já foi testada.
+A atualização mensal sai no primeiro dia do mês em que a `dev` tiver algo novo. Para adiantar, abra você mesmo um PR `dev → main`: ele entra quando os testes da `dev` passarem (*Actions → dev-flow → Run workflow* roda na hora). **Um PR `dev → main` aberto é sempre mesclado pela automação quando os testes passam.**
 
-Testes completos, os mesmos em todo PR, na `dev` e na `main` (`.github/workflows/tests.yml`):
+Testes completos, os mesmos em todo PR, na `dev` e na `main` (`.github/workflows/tests.yml`), em paralelo:
 
-- `check`: `scripts/check.sh` (URLs externas, arquivos proibidos no git, `shellcheck`, `gofmt`, `go vet`, `go test -race`, `golangci-lint` com `gosec`; o hook de pre-commit roda o mesmo script), depois `govulncheck` (vulnerabilidades conhecidas nos módulos Go e na biblioteca padrão que o código de fato chama) e os workflows e o `dependabot.yml` contra os seus schemas. Tudo num job só, porque cada job é cobrado por minuto inteiro;
-- `gitleaks`: segredos nos commits novos de cada PR e push; no histórico inteiro no reteste da `dev`;
-- `stack`: `scripts/stack-test.sh`, que constrói as duas imagens do zero, sobe a stack, confere que `forum` e `tor` ficam saudáveis, abre a página pelo socket e testa backup + restauração;
+- `check`: `scripts/check.sh` (URLs externas, arquivos proibidos no git, `shellcheck`, `gofmt`, `go vet`, `go test -race`, `golangci-lint` com `gosec`; o hook de pre-commit roda o mesmo script);
+- `audit`: `govulncheck` (vulnerabilidades conhecidas que o código de fato chama) e a configuração do próprio CI: schemas e `zizmor` (actions sem SHA fixo, injeção de script, permissões demais);
+- `gitleaks`: segredos nos commits novos de cada PR e push; no histórico inteiro no teste diário da `dev`;
+- `stack`: `scripts/stack-test.sh`, que constrói as duas imagens do zero, sobe a stack, confere que `forum` e `tor` ficam saudáveis, faz o que um visitante faz (cadastro, tópico, resposta) e testa backup + restauração, conferindo que a conta e os posts voltaram;
 - `trivy (forum)` / `trivy (tor)`: vulnerabilidades HIGH/CRITICAL corrigíveis nas imagens que o `stack` construiu (nada vai para um registry).
 
-O Go do CI é o mesmo da imagem `golang` do `Dockerfile`: o CI lê a versão de lá, então um PR só atualiza os dois.
+Fora deles, o CodeQL do GitHub analisa o código Go e os workflows; os alertas aparecem na aba *Security* e não seguram merges.
 
-### O quê / Quem atualiza / Quando
+As versões do Go e do `golangci-lint` do CI vêm do `Dockerfile` e de `ci/tools/Dockerfile`, então o Dependabot atualiza as duas. Os pacotes do Alpine, incluindo o Tor, não têm versão fixa: vêm a cada build do zero.
 
-| O quê | Quem atualiza | Quando |
-|---|---|---|
-| Módulos Go (`go.mod`/`go.sum`, minor/patch, incluindo o `govulncheck`) | Dependabot, merge automático na dev | PR semanal "go-modules" (segunda), versões com 7+ dias |
-| Imagens dos Dockerfiles (`golang`, `distroless`, `alpine`), e com elas o Go do CI | Dependabot (tag + digest), **você** faz o merge | PR semanal "docker-images" |
-| Imagem `curl` do teste da stack | Dependabot, **você** faz o merge | PR semanal |
-| Actions dos workflows (fixadas por SHA) | Dependabot, **você** faz o merge | PR semanal "actions": elas rodam com tokens que podem escrever, então alguém olha antes |
-| `check-jsonschema` (lint da configuração) | Dependabot, merge automático na dev | PR semanal, 7+ dias |
-| Updates major (qualquer um) | Dependabot abre, **você** decide | semanal |
-| Alertas de vulnerabilidade | Dependabot abre o PR **para a main**, **você** faz o merge | na hora, sem esperar 7 dias |
-| Pacotes do Alpine, incluindo o Tor (`apk upgrade`, sem versão fixa) | ninguém fixa: vêm a cada build do zero | reteste semanal da dev (com Trivy) e rebuild de segunda no servidor |
+### Segurança da automação
 
-As imagens Docker não têm merge automático porque muitas vezes não há data de publicação confiável (o gcr.io não informa; um update só de digest não tem data), então a espera de 7 dias não é garantida.
+- **Espera de 7 dias** antes de aceitar uma versão nova, tempo em que a maioria das versões maliciosas é descoberta. Exceções: correções de segurança e imagens cuja data de publicação o registry não informa.
+- **Os testes só leem.** Eles rodam código de terceiros com um token sem escrita e sem segredos. Quem escreve é o `dev-flow.yml`, que roda sempre a cópia da `main`, nunca a de um PR, e não executa o código testado.
+- **Uma chave só para este repositório.** Os pushes da automação usam uma *deploy key* com escrita, guardada no environment `automation`, que só jobs da `main` conseguem ler. O `GITHUB_TOKEN` não serve: não pode alterar workflows, e o que ele envia não dispara testes. Para trocar a chave: `ci/setup-github.sh --rotate-key`.
+- **PRs de estranhos** só rodam workflows depois do seu clique, e nunca são mesclados pela automação.
+- **O limite disso:** testes não provam que uma dependência é honesta. Antes de aplicar no servidor, vale ler a release do mês.
 
 ### Configuração no GitHub (uma vez só)
 
-Os passos 1 a 3 já estão aplicados neste repositório; ficam aqui para recriá-lo.
+Com o `gh` logado como dono do repositório, e depois que estes workflows estiverem na `main`:
 
-1. **Settings → Actions → General → Workflow permissions**: deixe *Read repository contents and packages permissions* e marque **Allow GitHub Actions to create and approve pull requests** (sem isso a automação não abre o PR `dev → main`).
-2. **Settings → General → Pull Requests**: marque só **Allow merge commits** (desmarque squash e rebase: `dev` e `main` precisam do mesmo histórico), e deixe *Automatically delete head branches* desmarcado.
-3. **Settings → Advanced Security** (ou *Code security*): ative **Dependency graph**, **Dependabot alerts** e **Dependabot security updates**. Os PRs normais de versão vêm do `.github/dependabot.yml`, não precisam de ativação.
-4. **Proteção das branches.** No plano Free, um repositório privado não tem rulesets nem auto-merge. Por isso a automação nunca depende deles: um PR do Dependabot só entra na `dev` depois que os testes do commit mais novo dele passaram (job `merge-dependabot` do `dev-flow`), e o PR `dev → main` sempre espera você. O que fica sem trava técnica é o seu próprio `git push`: **nunca faça push direto na `main` nem na `dev`**, sempre por PR, e só faça o merge com os testes verdes. Se um dia assinar o GitHub Pro, crie em **Settings → Rules → Rulesets → New branch ruleset** um ruleset para cada branch (*Enforcement: Active*, sem *Bypass list*):
-   - `main`: *Target* `main`; marque **Restrict deletions**, **Block force pushes**, **Require a pull request before merging** (0 aprovações: você é o único revisor) e **Require status checks to pass**, com os checks `check`, `gitleaks`, `stack`, `trivy (forum)` e `trivy (tor)`;
-   - `dev`: *Target* `dev`; **Restrict deletions**, **Block force pushes** e **Require status checks to pass** com os mesmos checks.
-   - Nos dois, deixe **desligado** *Require branches to be up to date before merging*: com ele, cada PR do Dependabot que entra na `dev` deixa os outros "desatualizados", e o Dependabot só refaz um PR quando há conflito, então os outros ficariam parados para sempre.
-5. Um servidor instalado antes, quando o código ainda estava no GitLab, precisa trocar o remote uma vez (veja [Aplicar no servidor](#aplicar-no-servidor)).
+```sh
+ci/setup-github.sh
+```
 
-A branch `dev` não precisa ser criada à mão: o workflow `dev-flow` a cria a partir da `main` no primeiro push na `main`.
+O script aplica tudo e pode rodar de novo sem estragar nada: só merge commits, token dos workflows só leitura (podendo abrir PRs), aprovação para PRs de fora, Dependabot, *secret scanning* com bloqueio de push, CodeQL, relato privado de vulnerabilidades, proteção da `main` e da `dev` contra exclusão e force push, e a chave da automação. A branch `dev` é criada sozinha.
 
-Nada disso precisa de token criado à mão: os workflows usam o `GITHUB_TOKEN` de cada execução, com o mínimo de permissão por job. Os testes, que compilam código de terceiros, recebem só leitura; só a automação (`dev-flow.yml`, `dependabot-automerge.yml`) pode escrever, e ela roda sempre a cópia da `main` dos scripts, nunca a de um PR.
-
-### Custo em minutos de CI
-
-Repositório privado no plano gratuito: **2000 minutos por mês** de GitHub Actions (runners Linux). Cada job é arredondado para cima ao minuto inteiro. Acompanhe em *Settings → Billing and plans* da sua conta.
-
-Estimativa por execução completa de testes (minutos somados de todos os jobs, que rodam em paralelo):
-
-| Job | Minutos | Por quê |
-|---|---|---|
-| `stack` | 2–3 | build das duas imagens do zero, subir a stack e testar a restauração (sem dind, o Docker do runner é usado direto) |
-| `check` | 2–3 | `go vet`, `go test -race`, `golangci-lint`, `govulncheck` e o lint da configuração; mais perto de 3 quando o `go.sum` muda e o cache esfria |
-| `gitleaks` | 1 | um minuto, pelo arredondamento |
-| `trivy (forum)` + `trivy (tor)` | 2 | baixa a base de vulnerabilidades |
-| **Total** | **~7–9** | a primeira execução no GitHub (com `audit` e `lint-config` ainda separados) somou 9 |
-
-Por mês, num mês típico:
-
-| O quê | Execuções | Minutos |
-|---|---|---|
-| PRs do Dependabot (módulos Go, imagens, actions; às vezes pip, major, segurança) | ~14 | ~110 |
-| Testes da `dev` (depois dos merges e o reteste de quinta) | ~8 | ~65 |
-| Push na `main` (merge do PR `dev → main` e dos seus PRs) | ~4 | ~35 |
-| `dev-flow` diário, relatórios, sincronização e merge automático | ~60 | ~60 |
-| **Total** | | **~270**, mais os seus próprios PRs |
-
-Cabe com folga nos 2000 minutos. Os testes de um PR que recebe um push novo são cancelados e recomeçados, então mesclar os PRs semanais em sequência não multiplica o custo.
+Não ative *Require a pull request* nem *Require status checks* na `main` e na `dev` sem pôr *Deploy keys* na lista de bypass: a automação ficaria travada.
 
 ### Aplicar no servidor
 
-Depois de fazer o merge de um PR na `main`:
+Quando sair uma release (ou um merge de segurança na `main`):
 
 ```sh
 cd /opt/dwforum && sudo git pull && sudo deploy/update.sh
 ```
 
-O `update.sh` faz o backup, reconstrói as imagens com as versões novas e só termina com sucesso quando os containers novos ficam saudáveis. Se a build falhar, o fórum antigo continua no ar. Se os containers novos não ficarem saudáveis, o comando falha. Para voltar à versão anterior: `sudo git checkout <commit anterior> && sudo deploy/update.sh`; depois, para voltar a seguir a `main`, use `sudo git checkout main`.
+O `update.sh` faz o backup, reconstrói as imagens com as versões novas e só termina com sucesso quando os containers novos ficam saudáveis. Se a build falhar, o fórum antigo continua no ar. Se os containers novos não ficarem saudáveis, o comando falha. Para voltar à versão anterior: `sudo git checkout <tag anterior> && sudo deploy/update.sh`; depois, para voltar a seguir a `main`, use `sudo git checkout main`.
 
-O servidor nunca fala com o GitHub sozinho (isso ligaria a conta ao IP do servidor nos registros do GitHub). O `git pull` manual é a única conexão, e só quando você decide.
+O servidor nunca fala com o GitHub sozinho: um acesso regular deixaria o IP do servidor nos registros do GitHub, ligado a este repositório. O `git pull` manual é a única conexão, e só quando você decide.
 
-**Servidor instalado quando o código estava no GitLab (uma vez só).** O repositório é privado, então o servidor precisa de uma chave só de leitura, que vale para este repositório e nada mais (*deploy key*):
+**Servidor instalado antes de o repositório ser público (uma vez só).** A *deploy key* do servidor não é mais necessária, e sem ela o acesso deixa de identificar a sua conta:
 
 ```sh
-sudo install -d -m 700 /root/.ssh
-sudo ssh-keygen -t ed25519 -N '' -C dwforum-server -f /root/.ssh/dwforum_deploy
-sudo cat /root/.ssh/dwforum_deploy.pub   # cole em Settings → Deploy keys → Add deploy key (sem "Allow write access")
 cd /opt/dwforum
-sudo git config core.sshCommand 'ssh -i /root/.ssh/dwforum_deploy -o IdentitiesOnly=yes'
-sudo git remote set-url origin git@github.com:<seu-usuario>/dwforum.git
+sudo git remote set-url origin https://github.com/ArcoverdePedro/dwforum.git
+sudo git config --unset core.sshCommand
 sudo git pull
 ```
+
+Se o servidor tinha uma deploy key, apague-a em *Settings → Deploy keys* (não a `dwforum-automation`, que é a da automação).
 
 ## Backups: a única coisa que você precisa guardar
 
@@ -198,7 +152,7 @@ scripts/check.sh                                # o mesmo do job `check` do CI
 scripts/stack-test.sh                           # sobe a stack inteira num projeto à parte e testa (Docker)
 ```
 
-`scripts/check.sh` faz as checagens rápidas: URLs externas, arquivos proibidos no git (`.env`, `*.db`, chaves do Tor, backups), `shellcheck`, `gofmt`, `go vet`, `go test -race` e, se instalado, `golangci-lint`. `scripts/stack-test.sh` constrói as duas imagens do zero, sobe a stack com volumes próprios (não toca no fórum que estiver rodando) e confere que os containers ficam saudáveis, que a página abre pelo socket e que um backup restaurado volta ao estado certo.
+`scripts/check.sh` faz as checagens rápidas: URLs externas, arquivos proibidos no git (`.env`, `*.db`, chaves do Tor, backups), `shellcheck`, `gofmt`, `go vet`, `go test -race` e, se instalado, `golangci-lint`. `scripts/stack-test.sh` constrói as duas imagens do zero, sobe a stack com volumes próprios (não toca no fórum que estiver rodando) e confere que os containers ficam saudáveis, que a página abre pelo socket, que dá para se cadastrar e postar, e que um backup restaurado volta ao estado certo.
 
 Sem Go instalado:
 
