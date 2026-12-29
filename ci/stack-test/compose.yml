@@ -1,6 +1,12 @@
 # Added on top of docker-compose.yml by scripts/stack-test.sh. Never used on
 # the server: the profile keeps `probe` out of a plain `docker compose up`.
 services:
+  # Names of its own, so a test never replaces the images of a real forum on
+  # the same machine. publish.yml knows these names too.
+  forum:
+    image: dwforum-stacktest-forum
+  tor:
+    image: dwforum-stacktest-tor
   probe:
     # Talks HTTP to the forum through its Unix socket, and restores backups
     # (the forum image is distroless: it has no shell and no cp).
