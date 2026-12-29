@@ -27,7 +27,7 @@ if git ls-files | grep -E "$forbidden"; then
 fi
 
 echo "--- shell scripts"
-scripts=(scripts/*.sh ci/*.sh deploy/update.sh tor/start.sh .githooks/pre-commit)
+scripts=(scripts/*.sh ci/*.sh ci/stack-test/*.sh deploy/update.sh tor/start.sh .githooks/pre-commit)
 for f in "${scripts[@]}"; do
   case "$(head -n1 "$f")" in
     *bash*) bash -n "$f" ;;

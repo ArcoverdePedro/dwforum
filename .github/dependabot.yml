@@ -1,7 +1,7 @@
-# Version updates go to dev, weekly, after a 7-day cooldown (a release must
-# be a week old). What merges by itself is in dependabot-automerge.yml: Go
-# modules and pip, minor and patch. Security updates skip the cooldown and,
-# by GitHub's rule, target main; they are never merged automatically.
+# Version updates go to dev, every weekday, once a release is 7 days old: long
+# enough for most hijacked releases to be caught. Every PR whose tests pass is
+# merged by dev-flow.yml, whatever its kind; one that fails stays open for a
+# person. Security updates skip the cooldown and, by GitHub's rule, target main.
 version: 2
 
 updates:
@@ -9,63 +9,54 @@ updates:
     directory: /
     target-branch: dev
     schedule:
-      interval: weekly
-      day: monday
+      interval: daily
       time: "05:00"
     cooldown:
       default-days: 7
+    # Majors come in their own PRs, so one that breaks holds nothing else.
     groups:
       go-modules:
         update-types: [minor, patch]
 
   # Base images of both Dockerfiles, golang included (the CI takes its Go
-  # version from there). Release dates of images are often unknown, so these
-  # wait for a person.
+  # version from there), and the golangci-lint version of ci/tools.
   - package-ecosystem: docker
-    directories: [/, /tor]
+    directories: [/, /tor, /ci/tools]
     target-branch: dev
     schedule:
-      interval: weekly
-      day: monday
+      interval: daily
       time: "05:00"
     cooldown:
       default-days: 7
-    groups:
-      docker-images:
-        patterns: ["*"]
 
   # The curl image of the stack test.
   - package-ecosystem: docker-compose
     directory: /ci/stack-test
     target-branch: dev
     schedule:
-      interval: weekly
-      day: monday
+      interval: daily
       time: "05:00"
     cooldown:
       default-days: 7
 
-  # The actions run with tokens that can write: a person reviews them.
   - package-ecosystem: github-actions
     directory: /
     target-branch: dev
     schedule:
-      interval: weekly
-      day: monday
+      interval: daily
       time: "05:00"
     cooldown:
       default-days: 7
     groups:
       actions:
-        patterns: ["*"]
+        update-types: [minor, patch]
 
-  # check-jsonschema, which lints the workflows and this file.
+  # check-jsonschema and zizmor, which lint the workflows and this file.
   - package-ecosystem: pip
     directory: /ci
     target-branch: dev
     schedule:
-      interval: weekly
-      day: monday
+      interval: daily
       time: "05:00"
     cooldown:
       default-days: 7
