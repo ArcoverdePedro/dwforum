@@ -17,6 +17,7 @@ Tor Browser ── 3 relays ── ponto de encontro ── 3 relays ── tor 
 | `HiddenServicePort 80 unix:/run/forum/forum.sock` | A porta 80 do `.onion` vai para o socket do fórum. |
 | `HiddenServiceExportCircuitID haproxy` | Antes de cada conexão, o Tor manda uma linha `PROXY` com o ID do circuito. O fórum usa esse ID no lugar do IP (que não existe atrás do Tor) para limitar logins e cadastros por visitante. O fórum só lê essa linha no socket Unix. |
 | `HiddenServiceNumIntroductionPoints 5` | Pontos de introdução são os relays onde o visitante chega primeiro. 5 em vez de 3 mantém o site alcançável quando alguns estão lentos ou atacados. Quase não muda a latência. |
+| `MetricsPort 127.0.0.1:9035` | Números deste Tor, só dentro do container. O `deploy/update.sh` espera por eles para saber que o `.onion` está alcançável, e falha se isso não acontecer em 5 minutos. |
 | `HiddenServiceEnableIntroDoSDefense 1` | Os pontos de introdução limitam a taxa de pedidos de introdução. |
 | `HiddenServicePoWDefensesEnabled 1` | Prova de trabalho (abaixo). |
 | `HiddenServiceMaxStreams 32` + `...CloseCircuit 1` | No máximo 32 conexões abertas por circuito; quem passar disso tem o circuito fechado. O fórum mantém conexões ociosas por 120 s (abrir outra custa um round trip pelo Tor), e isso impede um só circuito de ocupar muitas das 1024 vagas. O Tor Browser abre no máximo 6 por site. |
