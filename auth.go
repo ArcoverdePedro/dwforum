@@ -187,15 +187,16 @@ func (a *app) withUser(next http.Handler) http.Handler {
 	})
 }
 
-// startSession creates a session and sets its cookie.
-func (a *app) startSession(w http.ResponseWriter, r *http.Request, userID int64) error {
+// startSession creates a session and sets its cookie. It returns false if
+// the password is no longer the one passHash was made from.
+func (a *app) startSession(w http.ResponseWriter, r *http.Request, userID int64, passHash []byte) (bool, error) {
 	tok := randToken()
 	expires := time.Now().Add(sessionTTL).Unix()
-	if err := createSession(r.Context(), a.writer, hashToken(tok), userID, expires); err != nil {
-		return err
+	created, err := createSession(r.Context(), a.writer, hashToken(tok), userID, passHash, expires)
+	if created {
+		setCookie(w, "sid", tok, int(sessionTTL.Seconds()))
 	}
-	setCookie(w, "sid", tok, int(sessionTTL.Seconds()))
-	return nil
+	return created, err
 }
 
 // errBusy: no bcrypt slot freed up in time.
@@ -246,12 +247,6 @@ func (l *limiter) reset(key string) {
 func (l *limiter) allow(key string) bool {
 	_, ok := l.take(key)
 	return ok
-}
-
-func (l *limiter) len() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return len(l.fullAt)
 }
 
 // take takes one event for key, or returns how long until the next is

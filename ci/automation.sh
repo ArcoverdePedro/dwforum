@@ -76,8 +76,9 @@ open_pr() {
     --jq '[.[] | select(.isCrossRepository | not)][0].number // empty'
 }
 
+# Only our own: anyone can open an issue with that title in a public repository.
 open_issue() {
-  gh issue list --state open --limit 100 --json number,title |
+  gh issue list --app github-actions --state open --limit 100 --json number,title |
     jq -r --arg t "$ISSUE_TITLE" '[.[] | select(.title == $t)][0].number // empty'
 }
 

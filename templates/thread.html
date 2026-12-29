@@ -21,6 +21,7 @@
     <span class="mod">
       <form method="post" action="/admin/posts/{{.ID}}/delete" class="inline">
         <input type="hidden" name="csrf" value="{{$csrf}}">
+        {{if .IsFirst}}<label class="inline"><input type="checkbox" name="confirm" value="yes"> confirmar</label>{{end}}
         <button class="small danger">{{if .IsFirst}}apagar tópico{{else}}apagar{{end}}</button>
       </form>
       <form method="post" action="/admin/ban" class="inline">

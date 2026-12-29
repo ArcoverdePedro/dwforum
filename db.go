@@ -207,10 +207,18 @@ func sessionUser(ctx context.Context, db dbtx, tokenHash []byte, now int64) (*Us
 	return &u, nil
 }
 
-func createSession(ctx context.Context, db dbtx, tokenHash []byte, userID, expiresAt int64) error {
-	_, err := db.ExecContext(ctx, `INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)`,
-		tokenHash, userID, expiresAt)
-	return err
+// createSession logs the user in, but only while passHash, the hash their
+// password was checked against, is still the account's: a password reset
+// during the slow bcrypt check must win. created is false when it changed.
+func createSession(ctx context.Context, db dbtx, tokenHash []byte, userID int64, passHash []byte, expiresAt int64) (created bool, err error) {
+	res, err := db.ExecContext(ctx, `INSERT INTO sessions (token_hash, user_id, expires_at)
+		SELECT ?, id, ? FROM users WHERE id = ? AND CAST(pass_hash AS BLOB) = ?`,
+		tokenHash, expiresAt, userID, passHash)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func deleteSession(ctx context.Context, db dbtx, tokenHash []byte) error {
@@ -365,9 +373,22 @@ func listPosts(ctx context.Context, db dbtx, threadID, page int64) ([]Post, erro
 	return out, rows.Err()
 }
 
+// repeatWindow: the same text by the same user within this many seconds is a
+// second click over a slow Tor link, not a second post.
+const repeatWindow = 60
+
+// createThread opens a thread. A repeat returns the thread already there.
 func createThread(ctx context.Context, db *sql.DB, boardID, userID int64, title, body string) (id int64, err error) {
 	err = inTx(ctx, db, func(tx *sql.Tx) error {
 		ts := now()
+		err := tx.QueryRowContext(ctx, `
+			SELECT t.id FROM posts p JOIN threads t ON t.id = p.thread_id
+			WHERE p.user_id = ? AND p.created_at > ? AND p.body = ?
+			  AND t.user_id = p.user_id AND t.board_id = ? AND t.title = ?`,
+			userID, ts-repeatWindow, body, boardID, title).Scan(&id)
+		if repeat, err := noRows(err); repeat || err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `INSERT INTO threads (board_id, user_id, title, created_at, bumped_at) VALUES (?, ?, ?, ?, ?)`,
 			boardID, userID, title, ts, ts)
 		if err != nil {
@@ -384,31 +405,43 @@ func createThread(ctx context.Context, db *sql.DB, boardID, userID int64, title,
 }
 
 // createPost adds a reply and bumps the thread. It returns the post's id and
-// the thread's post count after it.
-func createPost(ctx context.Context, db *sql.DB, threadID, userID int64, body string) (id, total int64, err error) {
+// its position in the thread, from 1. A repeat returns the reply already there.
+func createPost(ctx context.Context, db *sql.DB, threadID, userID int64, body string) (id, position int64, err error) {
 	err = inTx(ctx, db, func(tx *sql.Tx) error {
 		ts := now()
-		res, err := tx.ExecContext(ctx, `INSERT INTO posts (thread_id, user_id, body, created_at) VALUES (?, ?, ?, ?)`,
-			threadID, userID, body, ts)
+		err := tx.QueryRowContext(ctx, `
+			SELECT id FROM posts WHERE user_id = ? AND created_at > ? AND thread_id = ? AND body = ?`,
+			userID, ts-repeatWindow, threadID, body).Scan(&id)
+		repeat, err := noRows(err)
 		if err != nil {
 			return err
 		}
-		if id, err = res.LastInsertId(); err != nil {
-			return err
+		if !repeat {
+			res, err := tx.ExecContext(ctx, `INSERT INTO posts (thread_id, user_id, body, created_at) VALUES (?, ?, ?, ?)`,
+				threadID, userID, body, ts)
+			if err != nil {
+				return err
+			}
+			if id, err = res.LastInsertId(); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE threads SET bumped_at = ? WHERE id = ?`, ts, threadID); err != nil {
+				return err
+			}
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE threads SET bumped_at = ? WHERE id = ?`, ts, threadID); err != nil {
-			return err
-		}
-		total, err = countPosts(ctx, tx, threadID)
-		return err
+		return tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM posts WHERE thread_id = ? AND id <= ?`, threadID, id).Scan(&position)
 	})
-	return id, total, err
+	return id, position, err
 }
 
-// deletePost removes a post; removing the opening post removes the thread.
-// It returns the thread id and whether the whole thread was deleted; found
+// errWholeThread: the post opens a thread, and the caller did not confirm
+// deleting all of it.
+var errWholeThread = errors.New("opening post: deletes the whole thread")
+
+// deletePost removes a post; removing the opening post removes the thread,
+// which wholeThread must allow (errWholeThread otherwise). It returns the thread id and whether the whole thread was deleted; found
 // is false if there is no such post.
-func deletePost(ctx context.Context, db dbtx, postID int64) (threadID int64, threadGone, found bool, err error) {
+func deletePost(ctx context.Context, db dbtx, postID int64, wholeThread bool) (threadID int64, threadGone, found bool, err error) {
 	var first int64
 	err = db.QueryRowContext(ctx, `
 		SELECT p.thread_id, (SELECT MIN(id) FROM posts WHERE thread_id = p.thread_id)
@@ -417,6 +450,9 @@ func deletePost(ctx context.Context, db dbtx, postID int64) (threadID int64, thr
 		return 0, false, false, err
 	}
 	if first == postID {
+		if !wholeThread {
+			return threadID, false, true, errWholeThread
+		}
 		_, err = db.ExecContext(ctx, `DELETE FROM threads WHERE id = ?`, threadID)
 		return threadID, true, true, err
 	}

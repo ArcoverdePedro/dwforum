@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -89,17 +90,19 @@ type app struct {
 	pages     map[string]*template.Template
 	dummyHash []byte
 	// Sign-ups per Tor circuit, then for the whole site: one visitor cannot
-	// use up the site-wide allowance alone.
+	// use up the site-wide allowance alone. A few in a row, since a name
+	// already taken costs a try.
 	regLim    *limiter
 	regAllLim *limiter
 	// Logins per Tor circuit (per name off Tor): one visitor cannot flood
 	// the login with tries.
 	loginLim *limiter
-	// Wrong passwords in a row per account name: 10, then one a minute; a
+	// Wrong passwords in a row per account name: 30, then one a second; a
 	// right password clears it. Opening circuits is cheap, so without this
 	// an attacker with many circuits could guess one account's password as
-	// fast as the bcrypt slots allow. A member is held up only after 10
-	// wrong tries in a row, never by a single request.
+	// fast as the bcrypt slots allow. It must refill faster than loginLim
+	// lets one circuit try: otherwise one visitor could keep it empty and
+	// lock the account's owner out for good.
 	loginNameLim *limiter
 	postLim      *limiter
 	// Caps how many bcrypt hashes run at once.
@@ -130,10 +133,10 @@ func newApp(cfg config) (*app, error) {
 		readers:      readers,
 		pages:        pages,
 		dummyHash:    dummy,
-		regLim:       newLimiter(time.Minute, 1),
+		regLim:       newLimiter(time.Minute, 3),
 		regAllLim:    newLimiter(10*time.Second, 30),
 		loginLim:     newLimiter(2*time.Second, 1),
-		loginNameLim: newLimiter(time.Minute, 10),
+		loginNameLim: newLimiter(time.Second, 30),
 		postLim:      newLimiter(cfg.postCooldown, cfg.postBurst),
 		pwSlots:      make(chan struct{}, 2),
 	}, nil
@@ -339,11 +342,23 @@ func pageCount(total int64) int64 {
 	return (total + perPage - 1) / perPage
 }
 
+// blanks are letters and symbols that Unicode calls visible but that draw
+// nothing: Hangul fillers and the empty Braille pattern.
+const blanks = "\u115f\u1160\u2800\u3164\uffa0"
+
+// visible: s has something to see, not only spaces and zero-width characters.
+func visible(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool {
+		return unicode.IsGraphic(r) && !unicode.IsSpace(r) && !unicode.Is(unicode.M, r) && !strings.ContainsRune(blanks, r)
+	})
+}
+
 // cleanText trims, normalizes newlines and checks the length in characters.
+// Text that is required (minLen > 0) must also be visible.
 func cleanText(s string, minLen, maxLen int) (string, bool) {
 	s = strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
 	n := utf8.RuneCountInString(s)
-	return s, utf8.ValidString(s) && n >= minLen && n <= maxLen
+	return s, utf8.ValidString(s) && n >= minLen && n <= maxLen && (minLen == 0 || visible(s))
 }
 
 const nameRule = "use 3 to 24 of A-Z a-z 0-9 _ -"
@@ -522,8 +537,13 @@ func (a *app) board(w http.ResponseWriter, r *http.Request) {
 		a.serverError(w, r, err)
 		return
 	}
+	pages := pageCount(total)
+	if page > pages {
+		a.notFound(w, r)
+		return
+	}
 	a.render(w, r, http.StatusOK, "board", view{
-		Board: b, Threads: threads, Page: page, Pages: pageCount(total), Base: "/b/" + b.Slug,
+		Board: b, Threads: threads, Page: page, Pages: pages, Base: "/b/" + b.Slug,
 	})
 }
 
@@ -558,6 +578,10 @@ func (a *app) thread(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	v.Pages = pageCount(total)
+	if page > v.Pages {
+		a.notFound(w, r)
+		return
+	}
 	a.render(w, r, http.StatusOK, "thread", v)
 }
 
@@ -640,12 +664,12 @@ func (a *app) reply(w http.ResponseWriter, r *http.Request, id int64) {
 	if !a.cooldown(w, r, u) {
 		return
 	}
-	postID, total, err := createPost(r.Context(), a.writer, id, u.ID, body)
+	postID, position, err := createPost(r.Context(), a.writer, id, u.ID, body)
 	if err != nil {
 		a.serverError(w, r, err)
 		return
 	}
-	redirect(w, r, fmt.Sprintf("/t/%d?p=%d#p%d", id, pageCount(total), postID))
+	redirect(w, r, fmt.Sprintf("/t/%d?p=%d#p%d", id, pageCount(position), postID))
 }
 
 // ---- accounts ----
@@ -683,7 +707,7 @@ func (a *app) register(w http.ResponseWriter, r *http.Request) {
 		c = "local"
 	}
 	if !a.regLim.allow(c) || !a.regAllLim.allow("all") {
-		a.fail(w, r, http.StatusTooManyRequests, "Muitos cadastros agora. Tente de novo em alguns segundos.")
+		a.fail(w, r, http.StatusTooManyRequests, "Muitos cadastros agora. Aguarde um minuto e tente de novo.")
 		return
 	}
 	var (
@@ -704,7 +728,7 @@ func (a *app) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err == nil {
-		err = a.startSession(w, r, id)
+		_, err = a.startSession(w, r, id, hash)
 	}
 	if err != nil {
 		a.serverError(w, r, err)
@@ -743,7 +767,7 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 	// Taken before the hash, not after a failure: parallel guesses cannot
 	// all pass a check that has not counted the others yet.
 	if !a.loginNameLim.allow(nameKey) {
-		a.fail(w, r, http.StatusTooManyRequests, "Muitas senhas erradas para esta conta. Aguarde um minuto.")
+		a.fail(w, r, http.StatusTooManyRequests, "Muitas senhas erradas para esta conta. Aguarde alguns segundos.")
 		return
 	}
 	id, hash, banned, found, err := loginRow(r.Context(), a.readers, name)
@@ -768,11 +792,16 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 		bad()
 		return
 	}
-	a.loginNameLim.reset(nameKey)
-	if err := a.startSession(w, r, id); err != nil {
+	ok, err = a.startSession(w, r, id, hash)
+	if err != nil {
 		a.serverError(w, r, err)
 		return
 	}
+	if !ok {
+		bad() // the password was changed while this one was being checked
+		return
+	}
+	a.loginNameLim.reset(nameKey)
 	redirect(w, r, "/")
 }
 
@@ -801,8 +830,13 @@ func (a *app) adminPage(w http.ResponseWriter, r *http.Request) {
 		a.serverError(w, r, err)
 		return
 	}
+	pages := pageCount(total)
+	if page > pages {
+		a.notFound(w, r)
+		return
+	}
 	a.render(w, r, http.StatusOK, "admin", view{
-		Boards: boards, Users: users, Page: page, Pages: pageCount(total), Base: "/admin",
+		Boards: boards, Users: users, Page: page, Pages: pages, Base: "/admin",
 	})
 }
 
@@ -838,8 +872,10 @@ func (a *app) adminDeleteBoard(w http.ResponseWriter, r *http.Request, id int64)
 }
 
 func (a *app) adminDeletePost(w http.ResponseWriter, r *http.Request, id int64) {
-	threadID, gone, found, err := deletePost(r.Context(), a.writer, id)
+	threadID, gone, found, err := deletePost(r.Context(), a.writer, id, r.PostForm.Get("confirm") == "yes")
 	switch {
+	case errors.Is(err, errWholeThread):
+		a.fail(w, r, http.StatusBadRequest, "Marque a confirmação para apagar o tópico inteiro, com todas as respostas.")
 	case err != nil:
 		a.serverError(w, r, err)
 	case !found:

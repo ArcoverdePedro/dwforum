@@ -14,6 +14,11 @@ HiddenServiceExportCircuitID haproxy
 # attack. See docs/tor.md.
 HiddenServiceNumIntroductionPoints 5
 
+# Numbers about this Tor, for deploy/update.sh to check that the service is
+# reachable. Loopback of this container only: no visitor can get to it.
+MetricsPort 127.0.0.1:9035
+MetricsPortPolicy accept 127.0.0.1
+
 # DoS protection for the onion service.
 HiddenServiceEnableIntroDoSDefense 1
 # Proof-of-work at the introduction point (Tor >= 0.4.8): under a flood,
