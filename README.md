@@ -17,6 +17,49 @@ Fórum minimalista para rodar como **serviço onion (Tor)**, feito para quase n�
 
 Requisitos: Linux com Docker e o plugin Compose. Em Debian/Ubuntu, ative também as atualizações automáticas do sistema (`apt install unattended-upgrades`).
 
+### Jeito mais simples
+
+Para experimentar ou ter um fórum pequeno. Numa pasta vazia chamada `dwforum`, salve como `docker-compose.yml` (imagens para `amd64`):
+
+```yaml
+services:
+  forum:
+    image: ghcr.io/arcoverdepedro/dwforum:latest
+    restart: unless-stopped
+    network_mode: none          # sem internet: só o Tor fala com o fórum
+    environment:
+      FORUM_TITLE: Meu Fórum
+      SUPERUSER: admin
+      SUPERPASS: troque-esta-senha   # de 10 a 72 caracteres, sem $
+    volumes:
+      - forum-data:/data
+      - forum-sock:/run/forum
+
+  tor:
+    image: ghcr.io/arcoverdepedro/dwforum-tor:latest
+    restart: unless-stopped
+    depends_on:
+      - forum
+    volumes:
+      - tor-data:/var/lib/tor   # guarda a chave do endereço .onion
+      - forum-sock:/run/forum
+
+volumes:
+  forum-data:
+  forum-sock:
+  tor-data:
+```
+
+Troque a senha **antes** de subir: o admin é criado na primeira vez, e mudar o arquivo depois não muda a senha dele.
+
+```sh
+docker compose up -d
+docker compose logs tor | grep onion             # seu endereço .onion (se não aparecer, espere e repita)
+docker compose pull && docker compose up -d      # atualizar: pelo menos uma vez por mês
+```
+
+`docker compose down` para o fórum sem perder nada. **Nunca use `down -v`:** apaga os posts e a chave do `.onion`. Não há backup automático (veja [Backups](#backups-a-única-coisa-que-você-precisa-guardar)). Para um servidor de verdade, prefira uma das opções abaixo, que restringem mais os containers, limitam os logs e deixam a senha num arquivo separado.
+
 ### Com as imagens prontas
 
 Só precisa de um arquivo; nada é compilado no servidor (imagens para `amd64`):
