@@ -1,0 +1,19 @@
+{{define "title"}}Busca — {{.Site}}{{end}}
+{{define "content"}}
+<h1>Busca</h1>
+<form method="get" action="/search">
+  <input name="q" value="{{.Query}}" maxlength="100" required aria-label="Buscar">
+  <button>Buscar</button>
+</form>
+{{if .Titles}}
+<h2>Tópicos</h2>
+<ul>
+{{range .Titles}}<li><a class="title" href="/t/{{.ID}}">{{.Title}}</a> <small>por {{.Author}} em {{.BoardName}}</small></li>{{end}}
+</ul>
+{{end}}
+{{if .Found}}
+<h2>Mensagens <small>{{if .Capped}}mais de {{end}}{{.Total}}</small></h2>
+{{template "postlist" .}}
+{{template "pager" .}}
+{{else if and .Query (not .Titles)}}<p class="empty">Nada encontrado.</p>{{end}}
+{{end}}

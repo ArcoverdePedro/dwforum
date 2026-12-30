@@ -1,12 +1,15 @@
 package main
 
-// SQLite storage. The schema has not changed since the first version, so
-// any existing forum.db keeps working.
+// SQLite storage. openDB brings any forum.db from an earlier version up to
+// date, only ever adding to it: the earlier version can still open the
+// result, so going back to it after an update keeps working.
 
 import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"html/template"
 	"net/url"
 	"os"
 	"time"
@@ -57,6 +60,152 @@ CREATE INDEX IF NOT EXISTS posts_thread ON posts(thread_id, id);
 CREATE INDEX IF NOT EXISTS posts_user ON posts(user_id, created_at);
 `
 
+// columns added after the first version. Checked one by one instead of
+// through user_version: earlier versions set that back to 1 when they run.
+var newColumns = []struct{ table, name, add string }{
+	{"users", "bio", `ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''`},
+	{"users", "signature", `ALTER TABLE users ADD COLUMN signature TEXT NOT NULL DEFAULT ''`},
+	// Posts up to this id count as read. Everything already there does, or
+	// the whole forum would show as new after the update.
+	{"users", "read_up_to", `ALTER TABLE users ADD COLUMN read_up_to INTEGER NOT NULL DEFAULT 0;
+		UPDATE users SET read_up_to = (SELECT COALESCE(MAX(id), 0) FROM posts)`},
+	{"boards", "category", `ALTER TABLE boards ADD COLUMN category TEXT NOT NULL DEFAULT ''`},
+	{"threads", "pinned", `ALTER TABLE threads ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`},
+	{"posts", "edited_at", `ALTER TABLE posts ADD COLUMN edited_at INTEGER NOT NULL DEFAULT 0`},
+}
+
+// schema2 is what came after the first version, once newColumns are in.
+const schema2 = `
+CREATE INDEX IF NOT EXISTS threads_board_pin ON threads(board_id, pinned DESC, bumped_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS threads_bump ON threads(bumped_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS thread_reads (
+	user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	thread_id    INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+	last_post_id INTEGER NOT NULL,
+	PRIMARY KEY (user_id, thread_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS thread_reads_thread ON thread_reads(thread_id);
+CREATE TABLE IF NOT EXISTS notifications (
+	id      INTEGER PRIMARY KEY,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+	kind    TEXT    NOT NULL,
+	seen    INTEGER NOT NULL DEFAULT 0,
+	UNIQUE (post_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS notifications_user ON notifications(user_id, seen);
+CREATE TABLE IF NOT EXISTS reactions (
+	post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	kind    TEXT    NOT NULL,
+	PRIMARY KEY (post_id, user_id, kind)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS reactions_user ON reactions(user_id);
+CREATE TABLE IF NOT EXISTS polls (
+	thread_id INTEGER PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+	question  TEXT    NOT NULL
+);
+CREATE TABLE IF NOT EXISTS poll_options (
+	id        INTEGER PRIMARY KEY,
+	thread_id INTEGER NOT NULL REFERENCES polls(thread_id) ON DELETE CASCADE,
+	label     TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS poll_options_thread ON poll_options(thread_id);
+CREATE TABLE IF NOT EXISTS poll_votes (
+	thread_id INTEGER NOT NULL REFERENCES polls(thread_id) ON DELETE CASCADE,
+	user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	option_id INTEGER NOT NULL REFERENCES poll_options(id) ON DELETE CASCADE,
+	PRIMARY KEY (thread_id, user_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS poll_votes_user ON poll_votes(user_id);
+CREATE INDEX IF NOT EXISTS poll_votes_option ON poll_votes(option_id);
+CREATE TABLE IF NOT EXISTS board_mods (
+	board_id INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+	user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	PRIMARY KEY (board_id, user_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS board_mods_user ON board_mods(user_id);
+CREATE TABLE IF NOT EXISTS reports (
+	id         INTEGER PRIMARY KEY,
+	post_id    INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	reason     TEXT    NOT NULL,
+	created_at INTEGER NOT NULL,
+	UNIQUE (post_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS reports_user ON reports(user_id);
+
+-- The highest post id ever deleted. SQLite would hand the id of a deleted
+-- last post to the next one, and a ">>12" or a read mark would then point
+-- to a different post.
+CREATE TABLE IF NOT EXISTS post_ids (last INTEGER NOT NULL);
+INSERT INTO post_ids SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM post_ids);
+CREATE TRIGGER IF NOT EXISTS posts_ids_ad AFTER DELETE ON posts BEGIN
+	UPDATE post_ids SET last = old.id WHERE last < old.id;
+END;
+`
+
+// searchSchema is the search index (FTS5, accents ignored). Triggers keep it
+// in step with the text, which it does not store a second time.
+const searchSchema = `
+CREATE VIRTUAL TABLE posts_fts USING fts5(body, content='posts', content_rowid='id', tokenize='unicode61 remove_diacritics 2');
+CREATE VIRTUAL TABLE threads_fts USING fts5(title, content='threads', content_rowid='id', tokenize='unicode61 remove_diacritics 2');
+CREATE TRIGGER posts_fts_ai AFTER INSERT ON posts BEGIN
+	INSERT INTO posts_fts(rowid, body) VALUES (new.id, new.body);
+END;
+CREATE TRIGGER posts_fts_ad AFTER DELETE ON posts BEGIN
+	INSERT INTO posts_fts(posts_fts, rowid, body) VALUES ('delete', old.id, old.body);
+END;
+CREATE TRIGGER posts_fts_au AFTER UPDATE OF body ON posts BEGIN
+	INSERT INTO posts_fts(posts_fts, rowid, body) VALUES ('delete', old.id, old.body);
+	INSERT INTO posts_fts(rowid, body) VALUES (new.id, new.body);
+END;
+CREATE TRIGGER threads_fts_ai AFTER INSERT ON threads BEGIN
+	INSERT INTO threads_fts(rowid, title) VALUES (new.id, new.title);
+END;
+CREATE TRIGGER threads_fts_ad AFTER DELETE ON threads BEGIN
+	INSERT INTO threads_fts(threads_fts, rowid, title) VALUES ('delete', old.id, old.title);
+END;
+CREATE TRIGGER threads_fts_au AFTER UPDATE OF title ON threads BEGIN
+	INSERT INTO threads_fts(threads_fts, rowid, title) VALUES ('delete', old.id, old.title);
+	INSERT INTO threads_fts(rowid, title) VALUES (new.id, new.title);
+END;
+INSERT INTO posts_fts(posts_fts) VALUES ('rebuild');
+INSERT INTO threads_fts(threads_fts) VALUES ('rebuild');
+`
+
+// migrate creates or completes the schema; run again, it changes nothing.
+func migrate(ctx context.Context, tx *sql.Tx) error {
+	// A brand-new database starts with one section, so the forum works at once.
+	// user_version marks it as set up: deleting that section later sticks.
+	if _, err := tx.ExecContext(ctx, schema+`
+		INSERT INTO boards (slug, name) SELECT 'geral', 'Geral'
+		WHERE (SELECT user_version FROM pragma_user_version) = 0 AND NOT EXISTS (SELECT 1 FROM boards);
+		PRAGMA user_version = 1;`); err != nil {
+		return err
+	}
+	for _, c := range newColumns {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.name).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			if _, err := tx.ExecContext(ctx, c.add); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, schema2); err != nil {
+		return err
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE name = 'posts_fts'`).Scan(&n); err != nil || n > 0 {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, searchSchema)
+	return err
+}
+
 func dsn(path string, pragmas ...string) string {
 	q := url.Values{}
 	for _, p := range pragmas {
@@ -75,12 +224,8 @@ func openDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	// A brand-new database starts with one section, so the forum works at once.
-	// user_version marks it as set up: deleting that section later sticks.
-	_, err = db.Exec(schema + `
-		INSERT INTO boards (slug, name) SELECT 'geral', 'Geral'
-		WHERE (SELECT user_version FROM pragma_user_version) = 0 AND NOT EXISTS (SELECT 1 FROM boards);
-		PRAGMA user_version = 1;`)
+	ctx := context.Background()
+	err = inTx(ctx, db, func(tx *sql.Tx) error { return migrate(ctx, tx) })
 	if err != nil {
 		_ = db.Close() // already failing; the schema error is the one to report
 		return nil, err
@@ -121,10 +266,15 @@ func inTx(ctx context.Context, db *sql.DB, f func(tx *sql.Tx) error) error {
 	return tx.Commit()
 }
 
-// maintain is the hourly upkeep: it drops expired sessions and lets SQLite
+// maintain is the hourly upkeep: it drops expired sessions and notices about
+// posts over 90 days old, and lets SQLite
 // refresh the statistics its query planner uses.
 func maintain(ctx context.Context, db *sql.DB, now int64) error {
 	if _, err := db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= ?`, now); err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM notifications
+		WHERE post_id IN (SELECT id FROM posts WHERE created_at < ?)`, now-90*24*3600); err != nil {
 		return err
 	}
 	_, err := db.ExecContext(ctx, `PRAGMA optimize`)
@@ -133,8 +283,8 @@ func maintain(ctx context.Context, db *sql.DB, now int64) error {
 
 func now() int64 { return time.Now().Unix() }
 
-// fmtDate formats a Unix time as "2006-01-02 15:04 UTC".
-func fmtDate(ts int64) string { return time.Unix(ts, 0).UTC().Format("2006-01-02 15:04 UTC") }
+// fmtDate formats a Unix time in UTC.
+func fmtDate(ts int64) string { return time.Unix(ts, 0).UTC().Format("2006-01-02 15:04") }
 
 func offset(page int64) int64 { return (page - 1) * perPage }
 
@@ -150,6 +300,11 @@ type User struct {
 	ID      int64
 	Name    string
 	IsAdmin bool
+	// Moderates at least one section.
+	IsMod bool
+	// Notices not seen yet, and reports waiting (admins and moderators).
+	Notices int64
+	Reports int64
 }
 
 type Board struct {
@@ -157,18 +312,41 @@ type Board struct {
 	Slug        string
 	Name        string
 	Description string
+	Category    string
 	Threads     int64
+	Posts       int64
+	// The thread with the latest activity; nil in an empty section.
+	Last *ThreadRow
 }
 
 type ThreadRow struct {
-	ID       int64
-	BoardID  int64
-	Title    string
-	Author   string
-	Replies  int64
-	Locked   bool
-	BumpedAt int64
+	ID        int64
+	BoardID   int64
+	BoardSlug string
+	BoardName string
+	Title     string
+	Author    string
+	Replies   int64
+	Locked    bool
+	Pinned    bool
+	BumpedAt  int64
+	// The latest post.
+	LastID     int64
+	LastAuthor string
+	// For a logged-in reader: the first post not read yet (0 if none) and
+	// how many come before it.
+	NewID int64
+	Seen  int64
 }
+
+// postURL is a post's address. It names the page outright: a redirect to it
+// would cost one more round trip over Tor.
+func postURL(threadID, position, postID int64) string {
+	return fmt.Sprintf("/t/%d?p=%d#p%d", threadID, pageCount(position), postID)
+}
+
+func (t ThreadRow) LastURL() string { return postURL(t.ID, t.Replies+1, t.LastID) }
+func (t ThreadRow) NewURL() string  { return postURL(t.ID, t.Seen+1, t.NewID) }
 
 type UserRow struct {
 	ID        int64
@@ -184,25 +362,36 @@ type Post struct {
 	Author    string
 	Body      string
 	CreatedAt int64
+	EditedAt  int64
 	IsFirst   bool
-}
-
-// Initial is the author's first letter, for the avatar (names are ASCII).
-func (p Post) Initial() string {
-	if p.Author == "" {
-		return "?"
-	}
-	return p.Author[:1]
+	Mine      bool
+	// Body and the author's signature, formatted.
+	HTML      template.HTML
+	Signature template.HTML
+	// About the author.
+	AuthorAdmin bool
+	AuthorMod   bool
+	AuthorPosts int64
+	AuthorSince int64
+	Reactions   []Reaction
 }
 
 func sessionUser(ctx context.Context, db dbtx, tokenHash []byte, now int64) (*User, error) {
 	var u User
 	err := db.QueryRowContext(ctx, `
-		SELECT u.id, u.name, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id
+		SELECT u.id, u.name, u.is_admin,
+		       EXISTS (SELECT 1 FROM board_mods m WHERE m.user_id = u.id),
+		       (SELECT COUNT(*) FROM notifications n WHERE n.user_id = u.id AND n.seen = 0)
+		FROM sessions s JOIN users u ON u.id = s.user_id
 		WHERE s.token_hash = ? AND s.expires_at > ? AND u.banned = 0`, tokenHash, now).
-		Scan(&u.ID, &u.Name, &u.IsAdmin)
+		Scan(&u.ID, &u.Name, &u.IsAdmin, &u.IsMod, &u.Notices)
 	if ok, err := noRows(err); !ok {
 		return nil, err
+	}
+	if u.IsAdmin || u.IsMod {
+		if u.Reports, err = countReports(ctx, db, &u); err != nil {
+			return nil, err
+		}
 	}
 	return &u, nil
 }
@@ -244,7 +433,8 @@ func adminFlag(ctx context.Context, db dbtx, name string) (admin, found bool, er
 }
 
 func createUser(ctx context.Context, db dbtx, name string, hash []byte, isAdmin bool) (int64, error) {
-	res, err := db.ExecContext(ctx, `INSERT INTO users (name, pass_hash, is_admin, created_at) VALUES (?, ?, ?, ?)`,
+	res, err := db.ExecContext(ctx, `INSERT INTO users (name, pass_hash, is_admin, created_at, read_up_to)
+		VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(id), 0) FROM posts))`,
 		name, hash, isAdmin, now())
 	if err != nil {
 		return 0, err
@@ -252,20 +442,37 @@ func createUser(ctx context.Context, db dbtx, name string, hash []byte, isAdmin 
 	return res.LastInsertId()
 }
 
+// listBoards returns the sections, those of a category together, in the
+// order the categories were first used.
 func listBoards(ctx context.Context, db dbtx) ([]Board, error) {
 	rows, err := db.QueryContext(ctx, `
-		SELECT b.id, b.slug, b.name, b.description,
-		       (SELECT COUNT(*) FROM threads t WHERE t.board_id = b.id)
-		FROM boards b ORDER BY b.id`)
+		SELECT b.id, b.slug, b.name, b.description, b.category,
+		       (SELECT COUNT(*) FROM threads t WHERE t.board_id = b.id),
+		       (SELECT COUNT(*) FROM threads t JOIN posts p ON p.thread_id = t.id WHERE t.board_id = b.id),
+		       COALESCE(l.id, 0), COALESCE(l.title, ''), COALESCE(l.bumped_at, 0),
+		       (SELECT COUNT(*) - 1 FROM posts p WHERE p.thread_id = l.id),
+		       COALESCE(p.id, 0), COALESCE(u.name, '')
+		FROM boards b
+		LEFT JOIN threads l ON l.id = (SELECT id FROM threads WHERE board_id = b.id ORDER BY bumped_at DESC LIMIT 1)
+		LEFT JOIN posts p ON p.id = (SELECT MAX(id) FROM posts WHERE thread_id = l.id)
+		LEFT JOIN users u ON u.id = p.user_id
+		ORDER BY (SELECT MIN(id) FROM boards c WHERE c.category = b.category), b.id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []Board
 	for rows.Next() {
-		var b Board
-		if err := rows.Scan(&b.ID, &b.Slug, &b.Name, &b.Description, &b.Threads); err != nil {
+		var (
+			b Board
+			t ThreadRow
+		)
+		if err := rows.Scan(&b.ID, &b.Slug, &b.Name, &b.Description, &b.Category, &b.Threads, &b.Posts,
+			&t.ID, &t.Title, &t.BumpedAt, &t.Replies, &t.LastID, &t.LastAuthor); err != nil {
 			return nil, err
+		}
+		if t.ID != 0 {
+			b.Last = &t
 		}
 		out = append(out, b)
 	}
@@ -274,8 +481,8 @@ func listBoards(ctx context.Context, db dbtx) ([]Board, error) {
 
 func boardWhere(ctx context.Context, db dbtx, cond string, arg any) (*Board, error) {
 	var b Board
-	err := db.QueryRowContext(ctx, `SELECT id, slug, name, description FROM boards WHERE `+cond, arg).
-		Scan(&b.ID, &b.Slug, &b.Name, &b.Description)
+	err := db.QueryRowContext(ctx, `SELECT id, slug, name, description, category FROM boards WHERE `+cond, arg).
+		Scan(&b.ID, &b.Slug, &b.Name, &b.Description, &b.Category)
 	if ok, err := noRows(err); !ok {
 		return nil, err
 	}
@@ -290,8 +497,15 @@ func boardByID(ctx context.Context, db dbtx, id int64) (*Board, error) {
 	return boardWhere(ctx, db, "id = ?", id)
 }
 
-func createBoard(ctx context.Context, db dbtx, slug, name, desc string) error {
-	_, err := db.ExecContext(ctx, `INSERT INTO boards (slug, name, description) VALUES (?, ?, ?)`, slug, name, desc)
+func createBoard(ctx context.Context, db dbtx, slug, name, desc, category string) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO boards (slug, name, description, category) VALUES (?, ?, ?, ?)`,
+		slug, name, desc, category)
+	return err
+}
+
+func updateBoard(ctx context.Context, db dbtx, id int64, name, desc, category string) error {
+	_, err := db.ExecContext(ctx, `UPDATE boards SET name = ?, description = ?, category = ? WHERE id = ?`,
+		name, desc, category, id)
 	return err
 }
 
@@ -300,18 +514,39 @@ func deleteBoard(ctx context.Context, db dbtx, id int64) error {
 	return err
 }
 
-func listThreads(ctx context.Context, db dbtx, boardID, page int64) ([]ThreadRow, int64, error) {
+// listThreads returns one page of threads and the total: a section's, pinned
+// ones first, or with boardID 0 those of the whole forum. userID (0: nobody)
+// is whose unread posts to look for.
+func listThreads(ctx context.Context, db dbtx, boardID, userID, page int64) ([]ThreadRow, int64, error) {
 	var total int64
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM threads WHERE board_id = ?`, boardID).Scan(&total); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM threads WHERE ?1 = 0 OR board_id = ?1`, boardID).Scan(&total); err != nil {
 		return nil, 0, err
 	}
+	pick := `SELECT * FROM threads WHERE board_id = ?1 ORDER BY pinned DESC, bumped_at DESC, id DESC LIMIT ?3 OFFSET ?4`
+	order := `t.pinned DESC, t.bumped_at DESC, t.id DESC`
+	if boardID == 0 {
+		pick = `SELECT * FROM threads WHERE ?1 = 0 ORDER BY bumped_at DESC, id DESC LIMIT ?3 OFFSET ?4`
+		order = `t.bumped_at DESC, t.id DESC`
+	}
+	// #nosec G202 -- only the constant strings above
 	rows, err := db.QueryContext(ctx, `
-		SELECT t.id, t.board_id, t.title, u.name, t.locked, t.bumped_at,
-		       (SELECT COUNT(*) - 1 FROM posts p WHERE p.thread_id = t.id)
-		FROM threads t JOIN users u ON u.id = t.user_id
-		WHERE t.board_id = ?
-		ORDER BY t.bumped_at DESC, t.id DESC
-		LIMIT ? OFFSET ?`, boardID, perPage, offset(page))
+		WITH t AS MATERIALIZED (`+pick+`),
+		m AS MATERIALIZED (
+			SELECT t.id, CASE WHEN ?2 = 0 THEN 9223372036854775807 ELSE MAX(
+				COALESCE((SELECT read_up_to FROM users WHERE id = ?2), 0),
+				COALESCE((SELECT last_post_id FROM thread_reads WHERE user_id = ?2 AND thread_id = t.id), 0)) END AS mark
+			FROM t)
+		SELECT t.id, t.board_id, b.slug, b.name, t.title, u.name, t.locked, t.pinned, t.bumped_at,
+		       (SELECT COUNT(*) - 1 FROM posts p WHERE p.thread_id = t.id),
+		       COALESCE(l.id, 0), COALESCE(lu.name, ''),
+		       COALESCE((SELECT MIN(id) FROM posts p WHERE p.thread_id = t.id AND p.id > m.mark), 0),
+		       CASE WHEN ?2 = 0 THEN 0 ELSE (SELECT COUNT(*) FROM posts p WHERE p.thread_id = t.id AND p.id <= m.mark) END
+		FROM t JOIN m ON m.id = t.id
+		JOIN users u ON u.id = t.user_id
+		JOIN boards b ON b.id = t.board_id
+		LEFT JOIN posts l ON l.id = (SELECT MAX(id) FROM posts WHERE thread_id = t.id)
+		LEFT JOIN users lu ON lu.id = l.user_id
+		ORDER BY `+order, boardID, userID, perPage, offset(page))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -319,7 +554,8 @@ func listThreads(ctx context.Context, db dbtx, boardID, page int64) ([]ThreadRow
 	var out []ThreadRow
 	for rows.Next() {
 		var t ThreadRow
-		if err := rows.Scan(&t.ID, &t.BoardID, &t.Title, &t.Author, &t.Locked, &t.BumpedAt, &t.Replies); err != nil {
+		if err := rows.Scan(&t.ID, &t.BoardID, &t.BoardSlug, &t.BoardName, &t.Title, &t.Author, &t.Locked, &t.Pinned,
+			&t.BumpedAt, &t.Replies, &t.LastID, &t.LastAuthor, &t.NewID, &t.Seen); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, t)
@@ -330,13 +566,18 @@ func listThreads(ctx context.Context, db dbtx, boardID, page int64) ([]ThreadRow
 func threadByID(ctx context.Context, db dbtx, id int64) (*ThreadRow, error) {
 	var t ThreadRow
 	err := db.QueryRowContext(ctx, `
-		SELECT t.id, t.board_id, t.title, u.name, t.locked, t.bumped_at
+		SELECT t.id, t.board_id, t.title, u.name, t.locked, t.pinned, t.bumped_at
 		FROM threads t JOIN users u ON u.id = t.user_id WHERE t.id = ?`, id).
-		Scan(&t.ID, &t.BoardID, &t.Title, &t.Author, &t.Locked, &t.BumpedAt)
+		Scan(&t.ID, &t.BoardID, &t.Title, &t.Author, &t.Locked, &t.Pinned, &t.BumpedAt)
 	if ok, err := noRows(err); !ok {
 		return nil, err
 	}
 	return &t, nil
+}
+
+func setPinned(ctx context.Context, db dbtx, id int64, pinned bool) error {
+	_, err := db.ExecContext(ctx, `UPDATE threads SET pinned = ? WHERE id = ?`, pinned, id)
+	return err
 }
 
 func setLocked(ctx context.Context, db dbtx, id int64, locked bool) error {
@@ -350,35 +591,57 @@ func countPosts(ctx context.Context, db dbtx, threadID int64) (int64, error) {
 	return n, err
 }
 
-func listPosts(ctx context.Context, db dbtx, threadID, page int64) ([]Post, error) {
+// listPosts returns one page of a thread. userID (0: nobody) is the reader.
+// Bodies come raw: formatPosts fills in HTML.
+func listPosts(ctx context.Context, db dbtx, threadID, userID, page int64) ([]Post, error) {
 	rows, err := db.QueryContext(ctx, `
-		SELECT p.id, u.name, p.body, p.created_at,
-		       p.id = (SELECT MIN(id) FROM posts WHERE thread_id = p.thread_id)
-		FROM posts p JOIN users u ON u.id = p.user_id
-		WHERE p.thread_id = ?
-		ORDER BY p.id
-		LIMIT ? OFFSET ?`, threadID, perPage, offset(page))
+		WITH p AS MATERIALIZED (SELECT * FROM posts WHERE thread_id = ?1 ORDER BY id LIMIT ?3 OFFSET ?4),
+		c AS MATERIALIZED (SELECT user_id, COUNT(*) AS n FROM posts WHERE user_id IN (SELECT user_id FROM p) GROUP BY user_id)
+		SELECT p.id, u.name, p.body, p.created_at, p.edited_at,
+		       p.id = (SELECT MIN(id) FROM posts WHERE thread_id = ?1), p.user_id = ?2,
+		       u.signature, u.is_admin, c.n, u.created_at,
+		       EXISTS (SELECT 1 FROM board_mods m JOIN threads t ON t.board_id = m.board_id
+		               WHERE t.id = ?1 AND m.user_id = u.id)
+		FROM p JOIN users u ON u.id = p.user_id JOIN c ON c.user_id = p.user_id
+		ORDER BY p.id`, threadID, userID, perPage, offset(page))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []Post
 	for rows.Next() {
-		var p Post
-		if err := rows.Scan(&p.ID, &p.Author, &p.Body, &p.CreatedAt, &p.IsFirst); err != nil {
+		var (
+			p   Post
+			sig string
+		)
+		if err := rows.Scan(&p.ID, &p.Author, &p.Body, &p.CreatedAt, &p.EditedAt, &p.IsFirst, &p.Mine,
+			&sig, &p.AuthorAdmin, &p.AuthorPosts, &p.AuthorSince, &p.AuthorMod); err != nil {
 			return nil, err
 		}
+		p.Signature = formatText(sig, nil)
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// insertPost adds a post under an id no post has had before (see post_ids).
+func insertPost(ctx context.Context, tx *sql.Tx, threadID, userID int64, body string, ts int64) (int64, error) {
+	res, err := tx.ExecContext(ctx, `INSERT INTO posts (id, thread_id, user_id, body, created_at)
+		VALUES (1 + MAX((SELECT COALESCE(MAX(id), 0) FROM posts), (SELECT last FROM post_ids)), ?, ?, ?, ?)`,
+		threadID, userID, body, ts)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
 }
 
 // repeatWindow: the same text by the same user within this many seconds is a
 // second click over a slow Tor link, not a second post.
 const repeatWindow = 60
 
-// createThread opens a thread. A repeat returns the thread already there.
-func createThread(ctx context.Context, db *sql.DB, boardID, userID int64, title, body string) (id int64, err error) {
+// createThread opens a thread, with a poll if poll is not nil. A repeat
+// returns the thread already there.
+func createThread(ctx context.Context, db *sql.DB, boardID, userID int64, title, body string, poll *newPoll) (id int64, err error) {
 	err = inTx(ctx, db, func(tx *sql.Tx) error {
 		ts := now()
 		err := tx.QueryRowContext(ctx, `
@@ -397,9 +660,16 @@ func createThread(ctx context.Context, db *sql.DB, boardID, userID int64, title,
 		if id, err = res.LastInsertId(); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO posts (thread_id, user_id, body, created_at) VALUES (?, ?, ?, ?)`,
-			id, userID, body, ts)
-		return err
+		postID, err := insertPost(ctx, tx, id, userID, body, ts)
+		if err != nil {
+			return err
+		}
+		if poll != nil {
+			if err := insertPoll(ctx, tx, id, poll); err != nil {
+				return err
+			}
+		}
+		return notify(ctx, tx, id, postID, userID, body)
 	})
 	return id, err
 }
@@ -417,12 +687,10 @@ func createPost(ctx context.Context, db *sql.DB, threadID, userID int64, body st
 			return err
 		}
 		if !repeat {
-			res, err := tx.ExecContext(ctx, `INSERT INTO posts (thread_id, user_id, body, created_at) VALUES (?, ?, ?, ?)`,
-				threadID, userID, body, ts)
-			if err != nil {
+			if id, err = insertPost(ctx, tx, threadID, userID, body, ts); err != nil {
 				return err
 			}
-			if id, err = res.LastInsertId(); err != nil {
+			if err = notify(ctx, tx, threadID, id, userID, body); err != nil {
 				return err
 			}
 			if _, err = tx.ExecContext(ctx, `UPDATE threads SET bumped_at = ? WHERE id = ?`, ts, threadID); err != nil {

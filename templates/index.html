@@ -1,18 +1,24 @@
 {{define "content"}}
-<h1>Seções</h1>
 {{if .Boards}}
+{{range .Categories}}
+<h2>{{with (index . 0).Category}}{{.}}{{else}}Seções{{end}}</h2>
 <table>
-  <thead><tr><th>Seção</th><th class="num">Tópicos</th></tr></thead>
+  <thead><tr><th>Seção</th><th class="num hide-sm">Tópicos</th><th class="num hide-sm">Mensagens</th><th class="last">Última mensagem</th></tr></thead>
   <tbody>
-  {{range .Boards}}
+  {{range .}}
     <tr>
       <td><a class="title" href="/b/{{.Slug}}">{{.Name}}</a>{{if .Description}}<br><small>{{.Description}}</small>{{end}}</td>
-      <td class="num">{{.Threads}}</td>
+      <td class="num hide-sm">{{.Threads}}</td>
+      <td class="num hide-sm">{{.Posts}}</td>
+      <td class="last"><small>{{with .Last}}<a href="{{.LastURL}}">{{.Title}}</a><br>por {{.LastAuthor}}<br>{{date .BumpedAt}}{{else}}—{{end}}</small></td>
     </tr>
   {{end}}
   </tbody>
 </table>
+{{end}}
+<p class="note">{{.Totals.Posts}} mensagens · {{.Totals.Threads}} tópicos · {{.Totals.Users}} membros</p>
 {{else}}
+<h1>Seções</h1>
 <p class="empty">Nenhuma seção ainda.{{if .IsAdmin}} Crie uma no <a href="/admin">painel admin</a>.{{end}}</p>
 {{end}}
 {{end}}

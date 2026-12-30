@@ -1,51 +1,91 @@
 {{define "title"}}{{.Thread.Title}} — {{.Site}}{{end}}
 {{define "content"}}
-{{$admin := .IsAdmin}}{{$csrf := .CSRF}}
-<p class="crumbs"><a href="/">Início</a> › <a href="/b/{{.Board.Slug}}">{{.Board.Name}}</a></p>
-<h1>{{if .Thread.Locked}}🔒 {{end}}{{.Thread.Title}}</h1>
-{{if $admin}}
+{{$admin := .IsAdmin}}{{$mod := .CanMod}}{{$csrf := .CSRF}}{{$user := .User}}{{$thread := .Thread}}
+{{$open := or (not .Thread.Locked) $mod}}
+<p><a href="/">Início</a> › <a href="/b/{{.Board.Slug}}">{{.Board.Name}}</a></p>
+<h1>{{if .Thread.Pinned}}📌 {{end}}{{if .Thread.Locked}}🔒 {{end}}{{.Thread.Title}}</h1>
+{{if $mod}}
+<div class="inline">
 <form method="post" action="/admin/threads/{{.Thread.ID}}/lock" class="inline">
   <input type="hidden" name="csrf" value="{{$csrf}}">
   <input type="hidden" name="locked" value="{{if .Thread.Locked}}0{{else}}1{{end}}">
   <button class="small">{{if .Thread.Locked}}destrancar{{else}}trancar{{end}} tópico</button>
 </form>
+<form method="post" action="/admin/threads/{{.Thread.ID}}/pin" class="inline">
+  <input type="hidden" name="csrf" value="{{$csrf}}">
+  <input type="hidden" name="pinned" value="{{if .Thread.Pinned}}0{{else}}1{{end}}">
+  <button class="small">{{if .Thread.Pinned}}desafixar{{else}}fixar{{end}} tópico</button>
+</form>
+</div>
 {{end}}
 
-{{range .Posts}}
-<article class="post{{if .IsFirst}} op{{end}}" id="p{{.ID}}">
+{{with .Poll}}{{$poll := .}}{{$canVote := and $user (not $thread.Locked)}}
+<form method="post" action="/t/{{$thread.ID}}/vote" class="card">
+  <h2>{{.Question}}</h2>
+  <input type="hidden" name="csrf" value="{{$csrf}}">
+  {{range .Options}}
+  <label>{{if $canVote}}<input type="radio" name="option" value="{{.ID}}" required{{if .Mine}} checked{{end}}> {{end}}{{.Label}} <small>{{.Votes}} ({{$poll.Percent .Votes}}%){{if .Mine}} · seu voto{{end}}</small>
+    <progress max="{{if $poll.Total}}{{$poll.Total}}{{else}}1{{end}}" value="{{.Votes}}"></progress></label>
+  {{end}}
+  {{if $canVote}}<button class="small">{{if .Voted}}mudar voto{{else}}votar{{end}}</button>{{end}}
+  <small>{{.Total}} {{if eq .Total 1}}voto{{else}}votos{{end}}{{if $thread.Locked}} · encerrada{{end}}</small>
+</form>
+{{end}}
+
+{{if $user}}<form method="post" action="/react" id="react"><input type="hidden" name="csrf" value="{{$csrf}}"></form>{{end}}
+
+{{range .Posts}}{{$id := .ID}}
+<article class="post" id="p{{.ID}}">
+  <div class="who">
+    <a class="name" href="/u/{{.Author}}">{{.Author}}</a>
+    {{if .AuthorAdmin}}<span class="mut">admin</span>{{else if .AuthorMod}}<span class="mut">moderador</span>{{end}}{{if .IsFirst}} <span class="mut">autor</span>{{end}}
+    <small>{{.AuthorPosts}} {{if eq .AuthorPosts 1}}mensagem{{else}}mensagens{{end}}<br>desde {{month .AuthorSince}}</small>
+  </div>
+  <div class="said">
   <div class="meta">
-    <span class="avatar" aria-hidden="true">{{.Initial}}</span>
-    <strong>{{.Author}}</strong>{{if .IsFirst}}<span class="tag">autor</span>{{end}}
-    <a href="#p{{.ID}}">{{date .CreatedAt}}</a>
-    {{if $admin}}
-    <span class="mod">
-      <form method="post" action="/admin/posts/{{.ID}}/delete" class="inline">
-        <input type="hidden" name="csrf" value="{{$csrf}}">
-        {{if .IsFirst}}<label class="inline"><input type="checkbox" name="confirm" value="yes"> confirmar</label>{{end}}
-        <button class="small danger">{{if .IsFirst}}apagar tópico{{else}}apagar{{end}}</button>
-      </form>
-      <form method="post" action="/admin/ban" class="inline">
-        <input type="hidden" name="csrf" value="{{$csrf}}">
-        <input type="hidden" name="name" value="{{.Author}}">
-        <label class="inline"><input type="checkbox" name="purge" value="yes"> apagar posts</label>
-        <button class="small danger">banir</button>
-      </form>
-    </span>
+    <a href="#p{{.ID}}">#{{.ID}}</a> <span>{{date .CreatedAt}}{{if .EditedAt}} · editado {{date .EditedAt}}{{end}}</span>
+    {{if $user}}<span class="tools">
+      {{if $open}}<a href="/t/{{$thread.ID}}/reply?quote={{.ID}}">citar</a>{{end}}
+      {{if .Mine}}{{if or $admin (not $thread.Locked)}}<a href="/p/{{.ID}}/edit">editar</a>{{end}}{{else}}<a href="/p/{{.ID}}/report">denunciar</a>{{end}}
+    </span>{{end}}
+  </div>
+  <div class="body">{{.HTML}}</div>
+  {{if .Signature}}<div class="sig">{{.Signature}}</div>{{end}}
+  <div>
+    {{range .Reactions}}{{if $user}}<button form="react" name="r" value="{{$id}}:{{.Kind}}:{{if .Mine}}0{{else}}1{{end}}" class="small{{if .Mine}} mine{{end}}" title="{{.Label}}">{{.Emoji}} {{.Count}}</button>{{else}}<span title="{{.Label}}">{{.Emoji}} {{.Count}}</span>{{end}}
     {{end}}
   </div>
-  <div class="body">{{.Body}}</div>
+  {{if $mod}}
+  <details class="mod"><summary>moderar</summary>
+    <form method="post" action="/admin/posts/{{.ID}}/delete" class="inline">
+      <input type="hidden" name="csrf" value="{{$csrf}}">
+      {{if .IsFirst}}<label class="inline"><input type="checkbox" name="confirm" value="yes"> confirmar</label>{{end}}
+      <button class="small danger">{{if .IsFirst}}apagar tópico{{else}}apagar{{end}}</button>
+    </form>
+    {{if and $admin (not .AuthorAdmin)}}
+    <form method="post" action="/admin/ban" class="inline">
+      <input type="hidden" name="csrf" value="{{$csrf}}">
+      <input type="hidden" name="name" value="{{.Author}}">
+      <label class="inline"><input type="checkbox" name="purge" value="yes"> apagar posts</label>
+      <button class="small danger">banir</button>
+    </form>
+    {{end}}
+  </details>
+  {{end}}
+  </div>
 </article>
 {{end}}
 
 {{template "pager" .}}
 
 {{if .User}}
-  {{if or (not .Thread.Locked) $admin}}
+  {{if $open}}
   <h2>Responder</h2>
   <form method="post" action="/t/{{.Thread.ID}}" class="card">
     <input type="hidden" name="csrf" value="{{$csrf}}">
-    <label>Mensagem <textarea name="body" rows="6" required maxlength="20000"></textarea></label>
+    {{template "message" ""}}
     <button>Responder</button>
+    <button name="action" value="preview">Ver prévia</button>
   </form>
   {{else}}<p class="empty">🔒 Tópico trancado.</p>{{end}}
 {{else}}

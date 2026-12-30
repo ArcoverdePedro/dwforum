@@ -32,7 +32,7 @@ var templateFS embed.FS
 // css goes inside every page (layout.html) rather than in a file of its
 // own: over Tor a separate file costs a round trip (~1 s measured) on each
 // first visit, and Tor Browser forgets its cache with every new identity.
-// About 1.8 KB once gzipped.
+// About 1.5 KB once gzipped.
 //
 //go:embed static/style.css
 var css string
@@ -105,6 +105,9 @@ type app struct {
 	// lock the account's owner out for good.
 	loginNameLim *limiter
 	postLim      *limiter
+	// Reactions, votes and reports per account; searches per Tor circuit.
+	actLim    *limiter
+	searchLim *limiter
 	// Caps how many bcrypt hashes run at once.
 	pwSlots chan struct{}
 }
@@ -138,6 +141,8 @@ func newApp(cfg config) (*app, error) {
 		loginLim:     newLimiter(2*time.Second, 1),
 		loginNameLim: newLimiter(time.Second, 30),
 		postLim:      newLimiter(cfg.postCooldown, cfg.postBurst),
+		actLim:       newLimiter(time.Second, 20),
+		searchLim:    newLimiter(time.Second, 10),
 		pwSlots:      make(chan struct{}, 2),
 	}, nil
 }
@@ -167,15 +172,17 @@ func pageLinks(page, pages int64) []int64 {
 func parsePages() (map[string]*template.Template, error) {
 	funcs := template.FuncMap{
 		"date":      fmtDate,
+		"month":     func(ts int64) string { return time.Unix(ts, 0).UTC().Format("01/2006") },
 		"pageLinks": pageLinks,
 		"css":       func() template.CSS { return template.CSS(css) }, // #nosec G203 -- our own embedded file
 	}
-	base, err := template.New("layout.html").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/pager.html")
+	base, err := template.New("layout.html").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/pager.html", "templates/parts.html")
 	if err != nil {
 		return nil, err
 	}
 	pages := map[string]*template.Template{}
-	for _, n := range []string{"index", "board", "thread", "login", "register", "admin", "error"} {
+	for _, n := range []string{"index", "board", "thread", "login", "register", "admin", "error",
+		"adminboard", "recent", "search", "profile", "account", "notices", "compose", "report", "reports"} {
 		b, err := base.Clone()
 		if err != nil {
 			return nil, err
@@ -206,6 +213,50 @@ type view struct {
 	Base    string
 	Status  string
 	Message string
+
+	Totals    totals
+	ShowBoard bool // the list of threads names each one's section
+	CanMod    bool // the visitor moderates this section
+	Poll      *Poll
+	Mods      []string
+	Profile   *Profile
+	Compose   *compose
+	Target    *postInfo // the post being reported
+	Excerpt   string
+	Reports   []Report
+	// Lists of posts: search results, notices, a profile's posts.
+	Found  []PostRow
+	Titles []ThreadRow
+	Query  string
+	Total  int64
+	Capped bool // there are more than Total
+}
+
+type totals struct{ Threads, Posts, Users int64 }
+
+// Categories groups the front page's sections, which come sorted that way.
+func (v *view) Categories() [][]Board {
+	return chunkBoards(v.Boards)
+}
+
+func chunkBoards(boards []Board) [][]Board {
+	var out [][]Board
+	for i, b := range boards {
+		if i == 0 || boards[i-1].Category != b.Category {
+			out = append(out, nil)
+		}
+		out[len(out)-1] = append(out[len(out)-1], b)
+	}
+	return out
+}
+
+// PageURL is page n of the current list.
+func (v *view) PageURL(n int64) string {
+	sep := "?"
+	if strings.Contains(v.Base, "?") {
+		sep = "&"
+	}
+	return fmt.Sprintf("%s%sp=%d", v.Base, sep, n)
 }
 
 func (v *view) IsAdmin() bool { return v.User != nil && v.User.IsAdmin }
@@ -411,6 +462,28 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /b/{slug}", a.newThread)
 	mux.HandleFunc("GET /t/{id}", a.withID(a.thread))
 	mux.HandleFunc("POST /t/{id}", a.withID(a.reply))
+	mux.HandleFunc("GET /recent", a.recent)
+	mux.HandleFunc("GET /search", a.search)
+	mux.HandleFunc("GET /u/{name}", a.profile)
+
+	user := func(p string, h http.HandlerFunc) { mux.HandleFunc(p, a.requireUser(h)) }
+	user("GET /t/{id}/reply", a.withID(a.replyForm))
+	user("POST /t/{id}/vote", a.withID(a.vote))
+	user("GET /p/{id}/edit", a.withID(a.editForm))
+	user("POST /p/{id}/edit", a.withID(a.edit))
+	user("POST /p/{id}/delete", a.withID(a.deleteOwn))
+	user("GET /p/{id}/report", a.withID(a.reportForm))
+	user("POST /p/{id}/report", a.withID(a.report))
+	user("POST /p/{id}/resolve", a.withID(a.resolveReports))
+	user("POST /react", a.react)
+	user("GET /reports", a.reports)
+	user("GET /notices", a.notices)
+	user("POST /notices", a.noticesSeen)
+	user("POST /read", a.readAll)
+	user("GET /account", a.account)
+	user("POST /account", a.saveProfile)
+	user("POST /account/password", a.savePassword)
+
 	mux.HandleFunc("GET /register", a.registerForm)
 	mux.HandleFunc("POST /register", a.register)
 	mux.HandleFunc("GET /login", a.loginForm)
@@ -421,8 +494,13 @@ func (a *app) routes() http.Handler {
 	admin("GET /admin", a.adminPage)
 	admin("POST /admin/boards", a.adminCreateBoard)
 	admin("POST /admin/boards/{id}/delete", a.withID(a.adminDeleteBoard))
-	admin("POST /admin/posts/{id}/delete", a.withID(a.adminDeletePost))
-	admin("POST /admin/threads/{id}/lock", a.withID(a.adminSetLock))
+	admin("GET /admin/boards/{id}", a.withID(a.adminBoard))
+	admin("POST /admin/boards/{id}", a.withID(a.adminUpdateBoard))
+	admin("POST /admin/boards/{id}/mods", a.withID(a.adminSetMod))
+	// These three are for the section's moderators too: they check for it.
+	mux.HandleFunc("POST /admin/posts/{id}/delete", a.withID(a.adminDeletePost))
+	mux.HandleFunc("POST /admin/threads/{id}/lock", a.withID(a.adminSetLock))
+	mux.HandleFunc("POST /admin/threads/{id}/pin", a.withID(a.adminSetPin))
 	admin("POST /admin/ban", a.adminBan)
 	admin("POST /admin/users/{id}/unban", a.withID(a.adminUnban))
 	admin("POST /admin/users/{id}/password", a.withID(a.adminResetPassword))
@@ -510,6 +588,14 @@ func (a *app) withID(h func(http.ResponseWriter, *http.Request, int64)) http.Han
 	}
 }
 
+// userID is the logged-in user's id, 0 for a visitor.
+func userID(r *http.Request) int64 {
+	if u := currentUser(r); u != nil {
+		return u.ID
+	}
+	return 0
+}
+
 // ---- public pages ----
 
 func (a *app) index(w http.ResponseWriter, r *http.Request) {
@@ -518,7 +604,16 @@ func (a *app) index(w http.ResponseWriter, r *http.Request) {
 		a.serverError(w, r, err)
 		return
 	}
-	a.render(w, r, http.StatusOK, "index", view{Boards: boards})
+	v := view{Boards: boards}
+	for _, b := range boards {
+		v.Totals.Threads += b.Threads
+		v.Totals.Posts += b.Posts
+	}
+	if err := a.readers.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM users`).Scan(&v.Totals.Users); err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	a.render(w, r, http.StatusOK, "index", v)
 }
 
 func (a *app) board(w http.ResponseWriter, r *http.Request) {
@@ -532,7 +627,7 @@ func (a *app) board(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, http.StatusNotFound, "Seção não encontrada.")
 		return
 	}
-	threads, total, err := listThreads(r.Context(), a.readers, b.ID, page)
+	threads, total, err := listThreads(r.Context(), a.readers, b.ID, userID(r), page)
 	if err != nil {
 		a.serverError(w, r, err)
 		return
@@ -566,7 +661,21 @@ func (a *app) thread(w http.ResponseWriter, r *http.Request, id int64) {
 		if total, err = countPosts(ctx, tx, id); err != nil {
 			return err
 		}
-		v.Posts, err = listPosts(ctx, tx, id, page)
+		if v.Posts, err = listPosts(ctx, tx, id, userID(r), page); err != nil {
+			return err
+		}
+		if err = formatPosts(ctx, tx, v.Posts); err != nil {
+			return err
+		}
+		if err = loadReactions(ctx, tx, v.Posts, userID(r)); err != nil {
+			return err
+		}
+		if v.CanMod, err = canMod(ctx, tx, currentUser(r), v.Board.ID); err != nil {
+			return err
+		}
+		if page == 1 {
+			v.Poll, err = loadPoll(ctx, tx, id, userID(r))
+		}
 		return err
 	})
 	if err != nil {
@@ -582,6 +691,7 @@ func (a *app) thread(w http.ResponseWriter, r *http.Request, id int64) {
 		a.notFound(w, r)
 		return
 	}
+	a.sawPosts(r, id, v.Posts)
 	a.render(w, r, http.StatusOK, "thread", v)
 }
 
@@ -626,10 +736,23 @@ func (a *app) newThread(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, http.StatusBadRequest, "Título deve ter de 3 a 120 caracteres e a mensagem de 1 a 20000.")
 		return
 	}
+	question, options := r.PostForm.Get("question"), r.PostForm.Get("options")
+	poll, ok := parsePoll(question, options)
+	if !ok {
+		a.fail(w, r, http.StatusBadRequest, "A enquete precisa de uma pergunta (até 200 caracteres) e de 2 a 10 opções, uma por linha (até 100 cada).")
+		return
+	}
+	if isPreview(r) {
+		a.showCompose(w, r, compose{
+			Heading: "Novo tópico em " + b.Name, Action: "/b/" + b.Slug, Back: "/b/" + b.Slug, Submit: "Publicar",
+			HasTitle: true, HasPoll: true, Title: title, Body: body, Question: question, Options: options, Poll: poll,
+		})
+		return
+	}
 	if !a.cooldown(w, r, u) {
 		return
 	}
-	id, err := createThread(r.Context(), a.writer, b.ID, u.ID, title, body)
+	id, err := createThread(r.Context(), a.writer, b.ID, u.ID, title, body, poll)
 	if err != nil {
 		a.serverError(w, r, err)
 		return
@@ -652,13 +775,26 @@ func (a *app) reply(w http.ResponseWriter, r *http.Request, id int64) {
 		a.fail(w, r, http.StatusNotFound, "Tópico não encontrado.")
 		return
 	}
-	if t.Locked && !u.IsAdmin {
-		a.fail(w, r, http.StatusForbidden, "Este tópico está trancado.")
-		return
+	if t.Locked {
+		ok, err := canMod(r.Context(), a.readers, u, t.BoardID)
+		if err != nil {
+			a.serverError(w, r, err)
+			return
+		}
+		if !ok {
+			a.fail(w, r, http.StatusForbidden, "Este tópico está trancado.")
+			return
+		}
 	}
 	body, ok := cleanText(r.PostForm.Get("body"), 1, 20000)
 	if !ok {
 		a.fail(w, r, http.StatusBadRequest, "A mensagem deve ter de 1 a 20000 caracteres.")
+		return
+	}
+	if isPreview(r) {
+		c := composeReply(t)
+		c.Body = body
+		a.showCompose(w, r, c)
 		return
 	}
 	if !a.cooldown(w, r, u) {
@@ -669,7 +805,7 @@ func (a *app) reply(w http.ResponseWriter, r *http.Request, id int64) {
 		a.serverError(w, r, err)
 		return
 	}
-	redirect(w, r, fmt.Sprintf("/t/%d?p=%d#p%d", id, pageCount(position), postID))
+	redirect(w, r, postURL(id, position, postID))
 }
 
 // ---- accounts ----
@@ -842,13 +978,12 @@ func (a *app) adminPage(w http.ResponseWriter, r *http.Request) {
 
 func (a *app) adminCreateBoard(w http.ResponseWriter, r *http.Request) {
 	slug := strings.TrimSpace(r.PostForm.Get("slug"))
-	name, ok1 := cleanText(r.PostForm.Get("name"), 1, 60)
-	desc, ok2 := cleanText(r.PostForm.Get("description"), 0, 200)
-	if !validSlug(slug) || !ok1 || !ok2 {
-		a.fail(w, r, http.StatusBadRequest, "Slug: a-z, 0-9 e -, até 32. Nome até 60. Descrição até 200.")
+	name, desc, category, ok := boardFields(r)
+	if !validSlug(slug) || !ok {
+		a.fail(w, r, http.StatusBadRequest, "Slug: a-z, 0-9 e -, até 32. Nome até 60. Descrição até 200. Categoria até 60.")
 		return
 	}
-	err := createBoard(r.Context(), a.writer, slug, name, desc)
+	err := createBoard(r.Context(), a.writer, slug, name, desc, category)
 	switch {
 	case isUniqueViolation(err):
 		a.fail(w, r, http.StatusConflict, "Já existe uma seção com esse slug.")
@@ -872,6 +1007,9 @@ func (a *app) adminDeleteBoard(w http.ResponseWriter, r *http.Request, id int64)
 }
 
 func (a *app) adminDeletePost(w http.ResponseWriter, r *http.Request, id int64) {
+	if a.moderated(w, r, id) == nil {
+		return
+	}
 	threadID, gone, found, err := deletePost(r.Context(), a.writer, id, r.PostForm.Get("confirm") == "yes")
 	switch {
 	case errors.Is(err, errWholeThread):
@@ -890,11 +1028,43 @@ func (a *app) adminDeletePost(w http.ResponseWriter, r *http.Request, id int64) 
 // adminSetLock sets the state the button asked for, not a toggle: a click
 // sent twice over a slow Tor link leaves the thread as the admin wanted.
 func (a *app) adminSetLock(w http.ResponseWriter, r *http.Request, id int64) {
+	if !a.moderatedThread(w, r, id) {
+		return
+	}
 	if err := setLocked(r.Context(), a.writer, id, r.PostForm.Get("locked") == "1"); err != nil {
 		a.serverError(w, r, err)
 		return
 	}
 	redirect(w, r, fmt.Sprintf("/t/%d", id))
+}
+
+func (a *app) adminSetPin(w http.ResponseWriter, r *http.Request, id int64) {
+	if !a.moderatedThread(w, r, id) {
+		return
+	}
+	if err := setPinned(r.Context(), a.writer, id, r.PostForm.Get("pinned") == "1"); err != nil {
+		a.serverError(w, r, err)
+		return
+	}
+	redirect(w, r, fmt.Sprintf("/t/%d", id))
+}
+
+// moderatedThread: the visitor moderates the thread's section. Otherwise it
+// answers that the address does not exist.
+func (a *app) moderatedThread(w http.ResponseWriter, r *http.Request, id int64) bool {
+	t, err := threadByID(r.Context(), a.readers, id)
+	ok := false
+	if err == nil && t != nil {
+		ok, err = canMod(r.Context(), a.readers, currentUser(r), t.BoardID)
+	}
+	if err != nil {
+		a.serverError(w, r, err)
+		return false
+	}
+	if !ok {
+		a.notFound(w, r)
+	}
+	return ok
 }
 
 func (a *app) adminBan(w http.ResponseWriter, r *http.Request) {

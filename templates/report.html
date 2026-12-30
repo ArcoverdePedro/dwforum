@@ -1,0 +1,12 @@
+{{define "title"}}Denunciar — {{.Site}}{{end}}
+{{define "content"}}
+<p><a href="{{.Target.URL}}">‹ Voltar</a></p>
+<form method="post" action="/p/{{.Target.ID}}/report" class="card">
+  <h1>Denunciar post</h1>
+  <p>De <strong>{{.Target.Author}}</strong> em “{{.Target.Title}}”:</p>
+  <blockquote>{{.Excerpt}}</blockquote>
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label>Motivo <textarea name="reason" rows="3" required maxlength="500"></textarea></label>
+  <button>Denunciar</button>
+</form>
+{{end}}

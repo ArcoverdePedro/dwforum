@@ -8,11 +8,15 @@
 <style>{{css}}</style>
 </head>
 <body>
-<header class="top"><div class="wrap">
+<header class="top">
   <a class="brand" href="/">{{.Site}}</a>
   <nav>
+    <a href="/recent">recentes</a>
+    <a href="/search">buscar</a>
     {{with .User}}
-      <span class="me">{{.Name}}</span>
+      <a href="/notices">avisos{{if .Notices}} <span class="new">{{.Notices}}</span>{{end}}</a>
+      {{if or .IsAdmin .IsMod}}<a href="/reports">denúncias{{if .Reports}} <span class="new">{{.Reports}}</span>{{end}}</a>{{end}}
+      <a class="name" href="/u/{{.Name}}">{{.Name}}</a>
       {{if .IsAdmin}}<a href="/admin">admin</a>{{end}}
       <form method="post" action="/logout" class="inline">
         <input type="hidden" name="csrf" value="{{$.CSRF}}">
@@ -23,10 +27,9 @@
       {{if .RegOpen}}<a href="/register">cadastrar</a>{{end}}
     {{end}}
   </nav>
-</div></header>
-<main class="wrap">
+</header>
+<main>
 {{template "content" .}}
 </main>
-<footer class="bottom"><div class="wrap">Sem JavaScript · horários em UTC</div></footer>
 </body>
 </html>

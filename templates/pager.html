@@ -1,7 +1,7 @@
 {{define "pager"}}{{if gt .Pages 1}}
-<p class="pager">Página
+<p>Página
   {{range pageLinks .Page .Pages}}
-    {{if eq . 0}}…{{else if eq . $.Page}}<strong>{{.}}</strong>{{else}}<a href="{{$.Base}}?p={{.}}">{{.}}</a>{{end}}
+    {{if eq . 0}}…{{else if eq . $.Page}}<strong>{{.}}</strong>{{else}}<a href="{{$.PageURL .}}">{{.}}</a>{{end}}
   {{end}}
 </p>
 {{end}}{{end}}
