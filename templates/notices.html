@@ -1,0 +1,13 @@
+{{define "title"}}Avisos — {{.Site}}{{end}}
+{{define "content"}}
+<h1>Avisos</h1>
+{{if .Found}}
+{{if .User.Notices}}
+<form method="post" action="/notices">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <button class="small">marcar todos como vistos</button>
+</form>
+{{end}}
+{{template "postlist" .}}{{template "pager" .}}
+{{else}}<p class="empty">Nenhum aviso.</p>{{end}}
+{{end}}

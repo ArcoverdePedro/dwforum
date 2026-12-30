@@ -1,0 +1,31 @@
+{{define "title"}}{{.Compose.Heading}} — {{.Site}}{{end}}
+{{define "content"}}
+{{$csrf := .CSRF}}
+{{with .Compose}}
+<p><a href="{{.Back}}">‹ Voltar</a></p>
+<h1>{{.Heading}}</h1>
+{{if .Preview}}
+<h2>Prévia</h2>
+<div class="card">
+  {{if .HasTitle}}<h3>{{.Title}}</h3>{{end}}
+  {{with .Poll}}<p><strong>Enquete: {{.Question}}</strong></p><ul>{{range .Options}}<li>{{.}}</li>{{end}}</ul>{{end}}
+  <div class="text">{{.Preview}}</div>
+</div>
+{{end}}
+<form method="post" action="{{.Action}}" class="card">
+  <input type="hidden" name="csrf" value="{{$csrf}}">
+  {{if .HasTitle}}<label>Título <input name="title" required minlength="3" maxlength="120" value="{{.Title}}"></label>{{end}}
+  {{template "message" .Body}}
+  {{if .HasPoll}}<details class="help"{{if .Poll}} open{{end}}><summary>Enquete</summary>{{template "pollfields" .}}</details>{{end}}
+  <button>{{.Submit}}</button>
+  <button name="action" value="preview">Ver prévia</button>
+</form>
+{{if .DeleteAction}}
+<form method="post" action="{{.DeleteAction}}" class="inline">
+  <input type="hidden" name="csrf" value="{{$csrf}}">
+  <label class="inline"><input type="checkbox" name="confirm" value="yes" required> confirmar</label>
+  <button class="small danger">apagar {{if .HasTitle}}tópico{{else}}post{{end}}</button>
+</form>
+{{end}}
+{{end}}
+{{end}}
