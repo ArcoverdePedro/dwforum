@@ -151,7 +151,11 @@ promote() {
     sync_dev "$(tip main)"
     return 0
   fi
-  tag="v$(date -u +%Y.%m.%d)-$(git rev-parse --short=7 "$sha")"
+  # YYYY.MM.DD.N, N counting the releases of the day.
+  git fetch --quiet --tags origin
+  day=$(date -u +%Y.%m.%d)
+  n=$(git tag --list "$day.*" | sed 's/.*\.//' | sort -n | tail -n 1)
+  tag="$day.$((${n:-0} + 1))"
   push "$sha:refs/heads/main" "$sha:refs/tags/$tag"
   gh release create "$tag" --verify-tag --generate-notes --title "$tag"
   echo "main is now $sha ($tag)"
@@ -203,7 +207,7 @@ open_monthly_pr() {
     return 0
   fi
   git fetch --quiet --tags origin
-  if [ -n "$(git tag --list "v$(date -u +%Y.%m).*")" ]; then
+  if [ -n "$(git tag --list "*$(date -u +%Y.%m).*")" ]; then
     echo "main was already updated this month"
     return 0
   fi
