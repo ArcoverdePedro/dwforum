@@ -539,7 +539,7 @@ func TestAdminManagesUsers(t *testing.T) {
 		t.Fatalf("reset password: %d %s", code, body)
 	}
 	newPW := body[i+len(marker) : i+len(marker)+20]
-	if _, body := user.get("/"); strings.Contains(body, "davi") {
+	if _, body := user.get("/"); strings.Contains(body, "/notices") {
 		t.Error("old session survived password reset")
 	}
 	code, _ = ta.client().login("davi", newPW)
@@ -571,9 +571,9 @@ func TestAdminManagesUsers(t *testing.T) {
 
 func TestDates(t *testing.T) {
 	for ts, want := range map[int64]string{
-		0:             "1970-01-01 00:00 UTC",
-		951_782_400:   "2000-02-29 00:00 UTC",
-		1_700_000_000: "2023-11-14 22:13 UTC",
+		0:             "1970-01-01 00:00",
+		951_782_400:   "2000-02-29 00:00",
+		1_700_000_000: "2023-11-14 22:13",
 	} {
 		if got := fmtDate(ts); got != want {
 			t.Errorf("fmtDate(%d) = %s, want %s", ts, got, want)

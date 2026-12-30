@@ -10,9 +10,10 @@
   {{range .Boards}}
     <tr>
       <td><a href="/b/{{.Slug}}">{{.Slug}}</a></td>
-      <td>{{.Name}}</td>
+      <td>{{.Name}}{{with .Category}} <small>({{.}})</small>{{end}}</td>
       <td class="num">{{.Threads}}</td>
       <td>
+        <a href="/admin/boards/{{.ID}}">editar e moderadores</a>
         <form method="post" action="/admin/boards/{{.ID}}/delete" class="inline">
           <input type="hidden" name="csrf" value="{{$csrf}}">
           <label class="inline"><input type="checkbox" name="confirm" value="yes"> confirmar</label>
@@ -28,8 +29,7 @@
 <form method="post" action="/admin/boards" class="narrow card">
   <input type="hidden" name="csrf" value="{{$csrf}}">
   <label>Slug (a-z, 0-9, -) <input name="slug" required maxlength="32" pattern="[a-z0-9\-]+"></label>
-  <label>Nome <input name="name" required maxlength="60"></label>
-  <label>Descrição <input name="description" maxlength="200"></label>
+  {{template "boardfields"}}
   <button>Criar</button>
 </form>
 
@@ -39,10 +39,10 @@
   <tbody>
   {{range .Users}}
     <tr>
-      <td>{{.Name}}{{if .IsAdmin}} <small>(admin)</small>{{else if .Banned}} <small>(banido)</small>{{end}}</td>
+      <td><a href="/u/{{.Name}}">{{.Name}}</a>{{if .IsAdmin}} <small>(admin)</small>{{else if .Banned}} <small>(banido)</small>{{end}}</td>
       <td class="when hide-sm"><small>{{date .CreatedAt}}</small></td>
       <td class="num">{{.Posts}}</td>
-      <td><div class="actions">
+      <td><div class="inline">
       {{if not .IsAdmin}}
         {{if .Banned}}
         <form method="post" action="/admin/users/{{.ID}}/unban" class="inline">

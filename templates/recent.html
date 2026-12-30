@@ -1,0 +1,14 @@
+{{define "title"}}Recentes — {{.Site}}{{end}}
+{{define "content"}}
+<h1>Tópicos recentes</h1>
+{{if .Threads}}
+{{if .User}}
+<form method="post" action="/read">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <button class="small">marcar tudo como lido</button>
+</form>
+{{end}}
+{{template "threads" .}}
+{{else}}<p class="empty">Nenhum tópico ainda.</p>{{end}}
+{{template "pager" .}}
+{{end}}

@@ -1,0 +1,48 @@
+{{define "threads"}}
+<table>
+  <thead><tr><th>Tópico</th><th class="num">Respostas</th><th class="last hide-sm">Última mensagem</th></tr></thead>
+  <tbody>
+  {{range .Threads}}
+    <tr>
+      <td>{{if .Pinned}}<span title="fixado">📌</span> {{end}}{{if .Locked}}<span title="trancado">🔒</span> {{end}}<a class="title" href="/t/{{.ID}}">{{.Title}}</a>
+        {{if .NewID}}<a class="new" href="{{.NewURL}}">novo</a>{{end}}
+        <br><small>por <a href="/u/{{.Author}}">{{.Author}}</a>{{if $.ShowBoard}} em <a href="/b/{{.BoardSlug}}">{{.BoardName}}</a>{{end}}</small></td>
+      <td class="num">{{.Replies}}</td>
+      <td class="last hide-sm"><small>{{if .LastID}}<a href="{{.LastURL}}">{{date .BumpedAt}}</a><br>por {{.LastAuthor}}{{end}}</small></td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{end}}
+
+{{define "postlist"}}
+{{range .Found}}
+<article class="found">
+  <div>{{if eq .Kind "quote"}}<strong>{{.Author}}</strong> citou você em {{else if eq .Kind "reply"}}<strong>{{.Author}}</strong> respondeu ao seu tópico {{end}}<a class="title" href="{{.URL}}">{{.Title}}</a>{{if not .Seen}} <span class="new">novo</span>{{end}}</div>
+  <p>{{.Excerpt}}</p>
+  <small>{{if not .Kind}}<a href="/u/{{.Author}}">{{.Author}}</a> · {{end}}{{date .CreatedAt}}</small>
+</article>
+{{end}}
+{{end}}
+
+{{define "message"}}
+<label>Mensagem <textarea name="body" rows="8" required maxlength="20000">{{.}}</textarea></label>
+<details class="help"><summary>Formatação</summary>
+<ul>
+  <li><code>**negrito**</code> <strong>negrito</strong> · <code>*itálico*</code> <em>itálico</em> · <code>||spoiler||</code> <span class="spoiler" tabindex="0">spoiler</span></li>
+  <li><code>&gt; texto</code> no começo da linha cita; <code>&gt;&gt;12</code> vira um link para o post 12 e avisa o autor</li>
+  <li><code>`código`</code> na linha, ou um bloco entre duas linhas com <code>```</code></li>
+  <li>endereços completos viram links</li>
+</ul></details>
+{{end}}
+
+{{define "pollfields"}}
+<label>Pergunta <input name="question" maxlength="200" value="{{with .}}{{.Question}}{{end}}"></label>
+<label>Opções, uma por linha (2 a 10) <textarea name="options" rows="4" maxlength="1200">{{with .}}{{.Options}}{{end}}</textarea></label>
+{{end}}
+
+{{define "boardfields"}}
+<label>Nome <input name="name" required maxlength="60" value="{{with .}}{{.Name}}{{end}}"></label>
+<label>Descrição <input name="description" maxlength="200" value="{{with .}}{{.Description}}{{end}}"></label>
+<label>Categoria (opcional) <input name="category" maxlength="60" value="{{with .}}{{.Category}}{{end}}"></label>
+{{end}}

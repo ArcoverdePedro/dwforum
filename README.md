@@ -8,6 +8,9 @@ Fórum minimalista para rodar como **serviço onion (Tor)**, feito para quase n�
 - **Feito para a latência do Tor** (cada ida e volta custa ~0,85 s): uma requisição por página (o CSS vem dentro dela), HTML com gzip, conexões mantidas por 120 s e "voltar" sem rede. Detalhes e a configuração do Tor em [docs/tor.md](docs/tor.md).
 - Binário Go único e estático + SQLite, numa imagem distroless (sem shell), somente leitura, sem capabilities.
 - Contas sem e-mail, sessões com tokens com hash, CSRF em todos os formulários, bcrypt, intervalo mínimo entre posts e limite de cadastros. Os limites de login e cadastro valem por circuito Tor (o Tor informa o ID do circuito ao fórum), então um visitante não consegue bloquear o acesso dos outros. Cada conta aceita ainda 30 senhas erradas seguidas, depois uma por segundo (mais rápido do que um circuito sozinho consegue tentar); uma senha certa zera a contagem.
+- **Conversa:** citar posts (`>>12` vira link e avisa o autor), formatação simples (negrito, itálico, código, spoiler, citação), prévia, editar e apagar o próprio post, votos 👍 / 👎 / 🤔 e enquetes.
+- **Navegação:** tópicos recentes, marca de não lido que leva ao primeiro post novo, link direto para a última mensagem, tópicos fixados, seções agrupadas por categoria e busca que ignora acentos.
+- **Pessoas:** avisos de citação e resposta, perfil com bio e assinatura, troca da própria senha, denúncias e moderadores por seção.
 - Moderação: criar/apagar seções, apagar posts/tópicos, trancar tópicos, banir (com opção de apagar todo o conteúdo do usuário).
 
 ## Subir (no servidor)
@@ -49,9 +52,13 @@ Pronto: o fórum já vem com a seção **Geral** e com o admin definido em `SUPE
 Sem `SUPERUSER`, crie o admin à mão: `sudo docker compose exec forum /forum -make-admin SEU_NOME` (mostra uma senha aleatória uma vez; se a conta já existe, só a promove a admin).
 
 Pelo link **admin** no topo da página você:
-- cria e apaga seções;
+- cria, edita e apaga seções, e escolhe a categoria e os moderadores de cada uma;
 - vê os usuários e pode banir, desbanir, gerar uma nova senha (para quem esqueceu) ou apagar a conta com todos os posts;
-- em cada tópico, apaga posts ou o tópico inteiro (com confirmação), tranca o tópico e bane o autor.
+- em cada tópico, apaga posts ou o tópico inteiro (com confirmação), tranca ou fixa o tópico e bane o autor.
+
+Os **moderadores** de uma seção fazem o mesmo dentro dela, menos banir. As denúncias aparecem no link **denúncias** do topo, para eles e para os admins.
+
+Não há, de propósito: envio de imagens (metadados identificam pessoas), "quem está online" (expõe horários de uso) nem mensagens privadas (quem administra o servidor poderia lê-las). Pelo mesmo motivo, saiba que quem tem acesso ao banco vê quem votou em quê nas enquetes.
 
 O timer diário faz um backup e reconstrói as imagens; às segundas, do zero, para pegar as correções de segurança dos pacotes do Alpine e do Tor. Ele **não** traz código novo nem imagens base novas: os Dockerfiles fixam as bases por digest, então o `--pull` não muda nada. Isso tudo chega só quando você aplica uma atualização testada (veja [Aplicar no servidor](#aplicar-no-servidor)).
 
@@ -188,11 +195,11 @@ Sem Go instalado:
 docker run --rm -v "$PWD":/src -w /src golang:1.27.5-alpine go test ./...
 ```
 
-Um `forum.db` criado por qualquer versão anterior do fórum funciona sem migração: o esquema e as senhas (bcrypt) são os mesmos. As sessões abertas também continuam valendo.
+Um `forum.db` de qualquer versão anterior é atualizado sozinho na primeira subida, sem perder nada: contas, senhas, posts e sessões continuam valendo. A atualização só acrescenta ao banco, então a versão anterior também consegue abri-lo, se você precisar voltar.
 
 ## Cuidados operacionais
 
 - Não rode outros serviços públicos (site normal, SSH com banner identificável etc.) no mesmo servidor sem pensar em correlação.
-- O fórum mostra horários em UTC e não registra IPs nem user agents. Os logs do Docker guardam só erros do app e mensagens do Tor (rotacionados, máx. 10 MB).
+- O fórum mostra horários em UTC (sem indicar isso nas páginas) e não registra IPs nem user agents. Os logs do Docker guardam só erros do app e mensagens do Tor (rotacionados, máx. 10 MB).
 - Se uma atualização deixar o fórum fora do ar, o timer falha: veja com `systemctl --failed` e `journalctl -u forum-update`.
 - Se aparecer spam, feche os cadastros (`FORUM_REGISTRATION_OPEN=false`) ou aumente `FORUM_POST_COOLDOWN` / diminua `FORUM_POST_BURST`, e use "banir + apagar posts".
