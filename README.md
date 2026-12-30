@@ -75,7 +75,7 @@ todo dia, 07:17 UTC → testes completos na dev (CVEs novos, pacotes novos do Al
    └─ falhou → issue "Testes da branch dev falharam" (fecha sozinha quando volta a passar)
 
 uma vez por mês, junto com o teste diário → PR dev → main
-   ├─ passou → a main avança para o commit testado + tag e release (vAAAA.MM.DD-commit)
+   ├─ passou → a main avança para o commit testado + tag e release (AAAA.MM.DD.N)
    └─ falhou → o PR fica aberto; quando a dev voltar a passar, ele entra sozinho
 
 alerta de segurança → PR direto para a main (regra do GitHub) → passou → merge na hora
@@ -98,7 +98,7 @@ As versões do Go e do `golangci-lint` do CI vêm do `Dockerfile` e de `ci/tools
 
 ### Imagens prontas
 
-Depois que os testes passam na `main`, o `publish.yml` envia ao registro do GitHub (`ghcr.io`) exatamente as imagens que foram testadas, sem reconstruir. Toda terça ele testa e publica de novo, para trazer pacotes novos do Alpine e do Tor. Cada publicação tem a tag `latest` e uma fixa, `AAAA.MM.DD-commit`.
+Depois que os testes passam na `main`, o `publish.yml` envia ao registro do GitHub (`ghcr.io`) exatamente as imagens que foram testadas, sem reconstruir. Toda terça ele testa e publica de novo, para trazer pacotes novos do Alpine e do Tor. Cada publicação tem a tag `latest` e uma fixa, `AAAA.MM.DD.N`, em que `N` é 1, 2, 3... conforme as publicações do dia (em UTC). As releases usam o mesmo formato com contagem própria, então o mesmo número pode não ser o mesmo commit: o commit de cada imagem aparece no resumo da execução do `publish`.
 
 ### Segurança da automação
 

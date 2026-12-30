@@ -65,7 +65,11 @@ jobs:
           fi
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           image="ghcr.io/${GH_REPO,,}"
-          version="$(date -u +%Y.%m.%d)-${SHA:0:7}"
+          # YYYY.MM.DD.N, N counting the day's publications; the same for both images.
+          day=$(date -u +%Y.%m.%d)
+          tags=$(skopeo list-tags "docker://$image" && skopeo list-tags "docker://$image-tor")
+          n=$(jq -rs --arg d "$day." '[.[].Tags[] | select(startswith($d)) | ltrimstr($d) | tonumber] | max // 0' <<< "$tags")
+          version="$day.$((n + 1))"
           for s in forum tor; do
             docker load -i "images/$s.tar"
             name=$image
@@ -74,6 +78,6 @@ jobs:
               docker tag "dwforum-stacktest-$s" "$name:$tag"
               docker push "$name:$tag"
             done
-            echo "- \`$name:$version\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "- \`$name:$version\` (commit ${SHA:0:7})" >> "$GITHUB_STEP_SUMMARY"
           done
           docker logout ghcr.io
