@@ -1,8 +1,8 @@
 #!/bin/sh
 # Backs up the database, rebuilds the images and restarts what changed.
 # Run by forum-update.timer; safe to run by hand. Without arguments it never
-# talks to GitHub: new versions arrive only by hand (README, "Aplicar no
-# servidor"), with `git pull` or, with FORUM_USE_IMAGES=true in .env, with
+# talks to GitHub: new versions arrive only by hand (README, "Applying
+# on the server"), with `git pull` or, with FORUM_USE_IMAGES=true in .env, with
 #   deploy/update.sh pull   backup, download the ready-made images, restart
 set -eu
 cd "$(dirname "$0")/.."

@@ -1,10 +1,10 @@
-# The update flow around the tests (README, "Atualizações automáticas (CI)"):
+# The update flow around the tests (README, "Automatic updates (CI)"):
 #
 #   Dependabot PR --tests passed--> merged (dev; security updates: main)
 #                 --tests failed--> stays open for a person
 #   daily: full tests on dev; once a month this also opens the dev -> main PR
 #   tests passed on dev -> the open dev -> main PR, if any, goes to main
-#   tests failed on dev -> issue "Testes da branch dev falharam"
+#   tests failed on dev -> issue "Tests on the dev branch failed"
 #   tests passed on main -> main is brought into dev
 #
 # Runs from main's copy of this file and of ci/automation.sh, never from a

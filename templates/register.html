@@ -1,12 +1,12 @@
-{{define "title"}}Cadastro — {{.Site}}{{end}}
+{{define "title"}}Sign up — {{.Site}}{{end}}
 {{define "content"}}
 <form method="post" action="/register" class="narrow card center">
-  <h1>Cadastro</h1>
-  <p class="note">Sem e-mail e sem recuperação de senha automática. Não reutilize nomes ou senhas de outros sites.</p>
+  <h1>Sign up</h1>
+  <p class="note">No e-mail and no automatic password recovery. Do not reuse names or passwords from other sites.</p>
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <label>Nome <input name="name" required minlength="3" maxlength="24" pattern="[A-Za-z0-9_\-]+" autocomplete="username"></label>
-  <label>Senha (mín. 10) <input name="password" type="password" required minlength="10" maxlength="72" autocomplete="new-password"></label>
-  <label>Repita a senha <input name="password2" type="password" required minlength="10" maxlength="72" autocomplete="new-password"></label>
-  <button>Cadastrar</button>
+  <label>Name <input name="name" required minlength="3" maxlength="24" pattern="[A-Za-z0-9_\-]+" autocomplete="username"></label>
+  <label>Password (at least 10) <input name="password" type="password" required minlength="10" maxlength="72" autocomplete="new-password"></label>
+  <label>Repeat the password <input name="password2" type="password" required minlength="10" maxlength="72" autocomplete="new-password"></label>
+  <button>Sign up</button>
 </form>
 {{end}}

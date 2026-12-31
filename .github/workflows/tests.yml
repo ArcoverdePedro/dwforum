@@ -1,5 +1,5 @@
 # The tests, the same for every PR, for dev and for main (README,
-# "Atualizações automáticas (CI)"). Read-only token: no job here can change
+# "Automatic updates (CI)"). Read-only token: no job here can change
 # the repository, so Dependabot PRs run exactly these jobs.
 name: tests
 

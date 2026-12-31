@@ -7,7 +7,7 @@
 # rendezvous circuit to the onion service.
 set -uo pipefail
 BASE="${1:?usage: $0 http://ADDRESS.onion [board-slug] [thread-id]}"
-BOARD="${2:-geral}"
+BOARD="${2:-general}"
 THREAD="${3:-1}"
 SOCKS="${TOR_SOCKS:-127.0.0.1:9050}"
 

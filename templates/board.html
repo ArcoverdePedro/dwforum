@@ -1,27 +1,27 @@
 {{define "title"}}{{.Board.Name}} — {{.Site}}{{end}}
 {{define "content"}}
-<p><a href="/">Início</a> › {{.Board.Name}}</p>
+<p><a href="/">Home</a> › {{.Board.Name}}</p>
 <h1>{{.Board.Name}}</h1>
 {{if .Board.Description}}<p>{{.Board.Description}}</p>{{end}}
-{{if .User}}<p><a href="#novo">Novo tópico</a></p>{{end}}
+{{if .User}}<p><a href="#new">New thread</a></p>{{end}}
 
 {{if .Threads}}{{template "threads" .}}{{else}}
-<p class="empty">Nenhum tópico ainda. Que tal começar um?</p>
+<p class="empty">No threads yet. Why not start one?</p>
 {{end}}
 
 {{template "pager" .}}
 
 {{if .User}}
-<h2 id="novo">Novo tópico</h2>
+<h2 id="new">New thread</h2>
 <form method="post" action="/b/{{.Board.Slug}}" class="card">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <label>Título <input name="title" required minlength="3" maxlength="120"></label>
+  <label>Title <input name="title" required minlength="3" maxlength="120"></label>
   {{template "message" ""}}
-  <details class="help"><summary>Adicionar enquete</summary>{{template "pollfields"}}</details>
-  <button>Publicar</button>
-  <button name="action" value="preview">Ver prévia</button>
+  <details class="help"><summary>Add a poll</summary>{{template "pollfields"}}</details>
+  <button>Publish</button>
+  <button name="action" value="preview">Preview</button>
 </form>
 {{else}}
-<p class="note"><a href="/login">Entre</a> para criar um tópico.</p>
+<p class="note"><a href="/login">Log in</a> to start a thread.</p>
 {{end}}
 {{end}}

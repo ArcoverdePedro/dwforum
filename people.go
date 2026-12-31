@@ -116,7 +116,7 @@ func (a *app) profile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if p == nil {
-		a.fail(w, r, http.StatusNotFound, "Usuário não encontrado.")
+		a.fail(w, r, http.StatusNotFound, "User not found.")
 		return
 	}
 	page, pages := pageParam(r), pageCount(p.Posts)
@@ -153,7 +153,7 @@ func (a *app) saveProfile(w http.ResponseWriter, r *http.Request) {
 	sig, ok2 := cleanText(r.PostForm.Get("signature"), 0, 200)
 	// Shown under every post: two lines at most.
 	if !ok1 || !ok2 || strings.Count(sig, "\n") > 1 {
-		a.fail(w, r, http.StatusBadRequest, "Sobre você: até 1000 caracteres. Assinatura: até 200, em no máximo 2 linhas.")
+		a.fail(w, r, http.StatusBadRequest, "About you: up to 1000 characters. Signature: up to 200, on at most 2 lines.")
 		return
 	}
 	u := currentUser(r)
@@ -189,14 +189,14 @@ func (a *app) savePassword(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	old, pw := r.PostForm.Get("current"), r.PostForm.Get("password")
 	if !validPassword(pw) {
-		a.fail(w, r, http.StatusBadRequest, "Senha deve ter de 10 a 72 bytes.")
+		a.fail(w, r, http.StatusBadRequest, "The password must have 10 to 72 bytes.")
 		return
 	}
 	if pw != r.PostForm.Get("password2") {
-		a.fail(w, r, http.StatusBadRequest, "As senhas não conferem.")
+		a.fail(w, r, http.StatusBadRequest, "The passwords do not match.")
 		return
 	}
-	bad := func() { a.fail(w, r, http.StatusForbidden, "A senha atual está incorreta.") }
+	bad := func() { a.fail(w, r, http.StatusForbidden, "The current password is wrong.") }
 	if !validPassword(old) {
 		bad()
 		return
@@ -204,7 +204,7 @@ func (a *app) savePassword(w http.ResponseWriter, r *http.Request) {
 	// The same count of wrong passwords as the login.
 	key := strings.ToLower(u.Name)
 	if !a.loginNameLim.allow(key) {
-		a.fail(w, r, http.StatusTooManyRequests, "Muitas senhas erradas para esta conta. Aguarde alguns segundos.")
+		a.fail(w, r, http.StatusTooManyRequests, "Too many wrong passwords for this account. Wait a few seconds.")
 		return
 	}
 	id, oldHash, _, found, err := loginRow(r.Context(), a.readers, u.Name)
@@ -244,7 +244,7 @@ func (a *app) savePassword(w http.ResponseWriter, r *http.Request) {
 	case !ok:
 		bad() // changed while this one was being checked
 	default:
-		a.done(w, r, "Senha trocada. As outras sessões desta conta foram encerradas.")
+		a.done(w, r, "Password changed. This account's other sessions were logged out.")
 	}
 }
 
@@ -333,7 +333,7 @@ func matchQuery(words []string) string {
 func (a *app) search(w http.ResponseWriter, r *http.Request) {
 	q, ok := cleanText(r.URL.Query().Get("q"), 0, 100)
 	if !ok {
-		a.fail(w, r, http.StatusBadRequest, "Busque por até 100 caracteres.")
+		a.fail(w, r, http.StatusBadRequest, "Search for up to 100 characters.")
 		return
 	}
 	v := view{Query: q, Page: pageParam(r), Pages: 1, Base: "/search?q=" + url.QueryEscape(q)}
@@ -347,7 +347,7 @@ func (a *app) search(w http.ResponseWriter, r *http.Request) {
 		key = "local"
 	}
 	if !a.searchLim.allow(key) {
-		a.fail(w, r, http.StatusTooManyRequests, "Muitas buscas seguidas. Aguarde alguns segundos.")
+		a.fail(w, r, http.StatusTooManyRequests, "Too many searches in a row. Wait a few seconds.")
 		return
 	}
 	ctx, match := r.Context(), matchQuery(words)
@@ -428,7 +428,7 @@ func (a *app) adminBoard(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	if b == nil {
-		a.fail(w, r, http.StatusNotFound, "Seção não encontrada.")
+		a.fail(w, r, http.StatusNotFound, "Section not found.")
 		return
 	}
 	mods, err := listMods(r.Context(), a.readers, id)
@@ -442,7 +442,7 @@ func (a *app) adminBoard(w http.ResponseWriter, r *http.Request, id int64) {
 func (a *app) adminUpdateBoard(w http.ResponseWriter, r *http.Request, id int64) {
 	name, desc, category, ok := boardFields(r)
 	if !ok {
-		a.fail(w, r, http.StatusBadRequest, "Nome até 60. Descrição até 200. Categoria até 60.")
+		a.fail(w, r, http.StatusBadRequest, "Name up to 60. Description up to 200. Category up to 60.")
 		return
 	}
 	if err := updateBoard(r.Context(), a.writer, id, name, desc, category); err != nil {
@@ -474,7 +474,7 @@ func (a *app) adminSetMod(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	if n, err := res.RowsAffected(); err == nil && n == 0 && r.PostForm.Get("on") == "1" {
-		a.fail(w, r, http.StatusNotFound, "Usuário não encontrado (ou banido).")
+		a.fail(w, r, http.StatusNotFound, "User not found (or banned).")
 		return
 	}
 	redirect(w, r, fmt.Sprintf("/admin/boards/%d", id))

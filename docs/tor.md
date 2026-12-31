@@ -1,97 +1,97 @@
-# Tor: como o fórum é publicado
+# Tor: how the forum is published
 
-O container `tor` só publica o onion service; o container `forum` não tem
-rede nenhuma (`network_mode: none`). Os dois se falam por um socket Unix no
-volume `forum-sock`, então nem um bug no app consegue revelar o IP do servidor.
+The `tor` container only publishes the onion service; the `forum` container has
+no network at all (`network_mode: none`). The two talk through a Unix socket in
+the `forum-sock` volume, so not even a bug in the app can reveal the server's IP.
 
 ```
-Tor Browser ── 3 relays ── ponto de encontro ── 3 relays ── tor ──(socket Unix)── forum
+Tor Browser ── 3 relays ── rendezvous point ── 3 relays ── tor ──(Unix socket)── forum
 ```
 
-## A configuração (`tor/torrc`)
+## The configuration (`tor/torrc`)
 
-| Linha | Para quê |
+| Line | What it is for |
 |---|---|
-| `SocksPort 0` | Este Tor não navega; só publica o serviço. |
-| `HiddenServiceDir /var/lib/tor/forum` | Guarda a chave privada do endereço `.onion` (volume `tor-data`: **faça backup**). |
-| `HiddenServicePort 80 unix:/run/forum/forum.sock` | A porta 80 do `.onion` vai para o socket do fórum. |
-| `HiddenServiceExportCircuitID haproxy` | Antes de cada conexão, o Tor manda uma linha `PROXY` com o ID do circuito. O fórum usa esse ID no lugar do IP (que não existe atrás do Tor) para limitar logins e cadastros por visitante. O fórum só lê essa linha no socket Unix. |
-| `HiddenServiceNumIntroductionPoints 5` | Pontos de introdução são os relays onde o visitante chega primeiro. 5 em vez de 3 mantém o site alcançável quando alguns estão lentos ou atacados. Quase não muda a latência. |
-| `MetricsPort 127.0.0.1:9035` | Números deste Tor, só dentro do container. O `deploy/update.sh` espera por eles para saber que o `.onion` está alcançável, e falha se isso não acontecer em 5 minutos. |
-| `HiddenServiceEnableIntroDoSDefense 1` | Os pontos de introdução limitam a taxa de pedidos de introdução. |
-| `HiddenServicePoWDefensesEnabled 1` | Prova de trabalho (abaixo). |
-| `HiddenServiceMaxStreams 32` + `...CloseCircuit 1` | No máximo 32 conexões abertas por circuito; quem passar disso tem o circuito fechado. O fórum mantém conexões ociosas por 120 s (abrir outra custa um round trip pelo Tor), e isso impede um só circuito de ocupar muitas das 1024 vagas. O Tor Browser abre no máximo 6 por site. |
+| `SocksPort 0` | This Tor does not browse; it only publishes the service. |
+| `HiddenServiceDir /var/lib/tor/forum` | Holds the private key of the `.onion` address (`tor-data` volume: **back it up**). |
+| `HiddenServicePort 80 unix:/run/forum/forum.sock` | Port 80 of the `.onion` goes to the forum's socket. |
+| `HiddenServiceExportCircuitID haproxy` | Before each connection, Tor sends a `PROXY` line with the circuit ID. The forum uses that ID in place of the IP (which does not exist behind Tor) to limit logins and sign-ups per visitor. The forum reads this line only on the Unix socket. |
+| `HiddenServiceNumIntroductionPoints 5` | Introduction points are the relays a visitor reaches first. 5 instead of 3 keeps the site reachable when some are slow or under attack. It barely changes latency. |
+| `MetricsPort 127.0.0.1:9035` | Numbers about this Tor, only inside the container. `deploy/update.sh` waits for them to know that the `.onion` is reachable, and fails if that does not happen within 5 minutes. |
+| `HiddenServiceEnableIntroDoSDefense 1` | The introduction points limit the rate of introduction requests. |
+| `HiddenServicePoWDefensesEnabled 1` | Proof of work (below). |
+| `HiddenServiceMaxStreams 32` + `...CloseCircuit 1` | At most 32 open connections per circuit; a circuit that goes past that is closed. The forum keeps idle connections for 120 s (opening another costs a round trip over Tor), and this stops a single circuit from taking many of the 1024 slots. Tor Browser opens at most 6 per site. |
 
-## Defesa por prova de trabalho (PoW)
+## Proof-of-work (PoW) defense
 
-Sob ataque (muitos pedidos de introdução), o serviço passa a exigir que cada
-cliente resolva um pequeno quebra-cabeça antes de ser atendido, e atende
-primeiro quem fez mais trabalho. Visitantes normais quase não percebem (o Tor
-Browser resolve sozinho); um atacante precisa gastar CPU por conexão. Sem
-ataque, nada muda.
+Under attack (many introduction requests), the service starts to require each
+client to solve a small puzzle before being served, and serves first those who
+did the most work. Normal visitors hardly notice (Tor Browser solves it by
+itself); an attacker has to spend CPU on every connection. Without an attack,
+nothing changes.
 
-Exige **Tor 0.4.8 ou mais novo**, nos dois lados (o Tor Browser 13 ou mais
-novo já tem). A imagem usa o Tor do Alpine, reconstruída toda semana. Para
-conferir a versão em uso:
+It requires **Tor 0.4.8 or newer** on both sides (Tor Browser 13 or newer
+already has it). The image uses Alpine's Tor and is rebuilt every week. To check
+the version in use:
 
 ```sh
 sudo docker compose exec tor tor --version
 ```
 
-Com uma versão antiga, a opção é ignorada com um aviso no log
+With an old version, the option is ignored with a warning in the log
 (`sudo docker compose logs tor`).
 
-## Latência: de onde vem
+## Latency: where it comes from
 
-Medido com `scripts/bench_onion.sh` (cliente e serviço na mesma máquina,
-mas pelo caminho normal de 3 + 3 saltos): cada ida e volta pelo circuito
-custa ~0,85 s; uma conexão nova custa duas (abrir o stream e o pedido),
-~1,7 s. O servidor responde em menos de 1 ms. Por isso o fórum economiza
-round trips e bytes:
+Measured with `scripts/bench_onion.sh` (client and service on the same machine,
+but over the normal path of 3 + 3 hops): each round trip through the circuit
+costs ~0.85 s; a new connection costs two (opening the stream and the request),
+~1.7 s. The server answers in under 1 ms. That is why the forum saves round
+trips and bytes:
 
-- **CSS dentro da página:** um arquivo separado custava +1 s na primeira
-  visita, e o Tor Browser esquece o cache a cada nova identidade.
-- **Conexões mantidas por 120 s:** quem lê uma página e clica de novo não
-  paga outra vez a abertura do stream (~0,85 s).
-- **"Voltar" sem rede:** as páginas ficam na memória do navegador
-  (`Cache-Control: private, no-cache`), e um recarregamento de página que não
-  mudou volta como `304` vazio (ETag).
-- **gzip no HTML:** uma página de 50 posts cai de 50–80 KB para 3–4x menos.
-  O token CSRF vai mascarado de outro jeito em cada resposta, então a
-  compressão não o revela (ataque BREACH).
+- **CSS inside the page:** a separate file cost +1 s on the first visit, and
+  Tor Browser forgets its cache with every new identity.
+- **Connections kept for 120 s:** someone who reads a page and clicks again does
+  not pay for opening the stream (~0.85 s) a second time.
+- **"Back" without the network:** pages stay in the browser's memory
+  (`Cache-Control: private, no-cache`), and reloading a page that has not
+  changed comes back as an empty `304` (ETag).
+- **gzip on the HTML:** a page of 50 posts shrinks 3-4x from 50-80 KB.
+  The CSRF token is masked differently in each response, so compression does
+  not reveal it (BREACH attack).
 
-Para medir no seu servidor: `./scripts/bench_onion.sh http://SEU-ENDERECO.onion`
-(precisa de `tor` rodando localmente e `curl`).
+To measure on your server: `./scripts/bench_onion.sh http://YOUR-ADDRESS.onion`
+(needs `tor` running locally and `curl`).
 
-## Escalar no futuro: Onionbalance
+## Scaling in the future: Onionbalance
 
-O [Onionbalance](https://onionbalance.readthedocs.io/) publica um endereço
-`.onion` único cujos pontos de introdução apontam para várias instâncias do
-serviço, cada uma com seu próprio Tor; o tráfego se divide entre elas.
+[Onionbalance](https://onionbalance.readthedocs.io/) publishes a single `.onion`
+address whose introduction points lead to several instances of the service, each
+with its own Tor; the traffic is split among them.
 
-Hoje não é necessário: uma instância do fórum atende muito mais do que um
-onion service consegue entregar, e o gargalo é a rede Tor, não o app. Também
-não é trivial aqui: o fórum guarda tudo num arquivo SQLite local, então várias
-instâncias precisariam de um banco compartilhado (ou de réplicas só de
-leitura). Se um dia for preciso, o primeiro passo é rodar vários containers
-`tor` (cada um com seu `HiddenServiceDir`) apontando para o mesmo socket do
-mesmo fórum, com o Onionbalance na frente: isso divide a carga do Tor, que é a
-parte cara, sem mexer no banco.
+It is not needed today: one instance of the forum serves far more than an onion
+service can deliver, and the bottleneck is the Tor network, not the app. It is
+not trivial here either: the forum keeps everything in a local SQLite file, so
+several instances would need a shared database (or read-only replicas). If it is
+ever needed, the first step is to run several `tor` containers (each with its own
+`HiddenServiceDir`) pointing to the same socket of the same forum, with
+Onionbalance in front: that splits the Tor load, which is the expensive part,
+without touching the database.
 
-## Single Onion Service: o atalho que **não** está ativado
+## Single Onion Service: the shortcut that is **not** enabled
 
 ```
 HiddenServiceNonAnonymousMode 1
 HiddenServiceSingleHopMode 1
 ```
 
-Com isso o servidor fala direto com o ponto de introdução e o de encontro, sem
-os 3 relays do lado do serviço. O caminho fica com cerca de metade dos saltos,
-e cada round trip fica bem mais rápido.
+With this the server talks directly to the introduction and rendezvous points,
+without the 3 relays on the service's side. The path has about half the hops, and
+each round trip gets much faster.
 
-O custo: **o serviço deixa de ser anônimo.** Os relays com que ele fala
-diretamente veem o IP do servidor, e qualquer um que opere relays pode
-descobrir onde o fórum está hospedado. Faz sentido para quem já é público (um
-jornal que também oferece um `.onion`), não para um fórum cujo ponto é não
-revelar o servidor. A decisão é do dono do fórum; por padrão fica desligado e
-este repositório não o ativa.
+The cost: **the service is no longer anonymous.** The relays it talks to directly
+see the server's IP, and anyone who runs relays can find out where the forum is
+hosted. It makes sense for someone who is already public (a newspaper that also
+offers a `.onion`), not for a forum whose whole point is not to reveal the
+server. The decision belongs to the forum's owner; it is off by default and this
+repository does not enable it.

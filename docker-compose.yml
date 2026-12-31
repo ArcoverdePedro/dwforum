@@ -1,5 +1,5 @@
 # Production stack: the forum has NO network at all; Tor reaches it via a Unix socket.
-# Two ways to get the images (README, "Subir"):
+# Two ways to get the images (README, "Getting started"):
 #   ready-made: docker compose pull && docker compose up -d   (only this file is needed)
 #   from source: docker compose up -d --build
 services:
@@ -12,7 +12,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:
-      FORUM_TITLE: ${FORUM_TITLE:-Fórum}
+      FORUM_TITLE: ${FORUM_TITLE:-Forum}
       FORUM_REGISTRATION_OPEN: ${FORUM_REGISTRATION_OPEN:-true}
       FORUM_POST_COOLDOWN: ${FORUM_POST_COOLDOWN:-15}
       FORUM_POST_BURST: ${FORUM_POST_BURST:-5}

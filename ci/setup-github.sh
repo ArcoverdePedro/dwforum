@@ -1,5 +1,5 @@
 #!/bin/sh
-# GitHub settings the automation needs (README, "Configuração no GitHub"). Run
+# GitHub settings the automation needs (README, "GitHub setup"). Run
 # once from your machine, logged in to gh as the owner; running it again only
 # puts back what changed.
 #   ci/setup-github.sh               everything

@@ -19,7 +19,7 @@ set -eu
 : "${GH_TOKEN:?GH_TOKEN is not set}"
 : "${GH_REPO:?GH_REPO is not set}"
 : "${AUTOMATION_KEY:?AUTOMATION_KEY is not set: run ci/setup-github.sh once}"
-ISSUE_TITLE="Testes da branch dev falharam"
+ISSUE_TITLE="Tests on the dev branch failed"
 SERVER="${GITHUB_SERVER_URL:-https://github.com}"
 RUN_URL="$SERVER/$GH_REPO/actions/runs/${RUN_ID:-$GITHUB_RUN_ID}"
 BOT="41898282+github-actions[bot]@users.noreply.github.com"
@@ -138,8 +138,8 @@ sync_dev() {
     return 0
   fi
   if ! merge_into dev "$main" "Merge main into dev"; then
-    [ -n "$(open_pr main dev)" ] || gh pr create --base dev --head main --title "Sincronizar main → dev" \
-      --body "A \`main\` e a \`dev\` mudaram as mesmas linhas, e a automação não resolve conflitos. Resolva aqui e faça o merge com **Create a merge commit**."
+    [ -n "$(open_pr main dev)" ] || gh pr create --base dev --head main --title "Sync main → dev" \
+      --body "\`main\` and \`dev\` changed the same lines, and the automation does not resolve conflicts. Resolve them here and merge with **Create a merge commit**."
   fi
 }
 
@@ -163,7 +163,7 @@ promote() {
 
 dev_passed() {
   n=$(open_issue)
-  [ -z "$n" ] || gh issue close "$n" --comment "Voltou a passar: $RUN_URL ($1)."
+  [ -z "$n" ] || gh issue close "$n" --comment "Passing again: $RUN_URL ($1)."
   fetch main
   if [ -n "$(open_pr dev main)" ]; then
     promote "$1"
@@ -173,9 +173,9 @@ dev_passed() {
 }
 
 dev_failed() {
-  body="Os testes falharam na branch dev, commit $1: $RUN_URL
+  body="The tests failed on the dev branch, commit $1: $RUN_URL
 
-Enquanto a \`dev\` não voltar a passar, nada dela vai para a \`main\`. Esta issue fecha sozinha."
+Until \`dev\` passes again, nothing from it goes to \`main\`. This issue closes by itself."
   n=$(open_issue)
   # Edited, not commented on: one notification per problem, not one per day.
   if [ -n "$n" ]; then
@@ -212,12 +212,12 @@ open_monthly_pr() {
     return 0
   fi
   [ -z "$(open_pr dev main)" ] || return 0
-  gh pr create --base main --head dev --title "Atualização mensal: dev → main" --body "Aberto pela automação, que agora testa a \`dev\` inteira.
+  gh pr create --base main --head dev --title "Monthly update: dev → main" --body "Opened by the automation, which now tests all of \`dev\`.
 
-- **Passou:** a \`main\` avança para o commit testado, este PR fecha como *merged* e sai uma release com a lista do que mudou.
-- **Falhou:** este PR fica aberto. Corrija a \`dev\`; assim que os testes dela passarem, o resto acontece sozinho.
+- **Passed:** \`main\` moves to the tested commit, this PR closes as *merged* and a release comes out listing what changed.
+- **Failed:** this PR stays open. Fix \`dev\`; as soon as its tests pass, the rest happens by itself.
 
-Se preferir que nada vá para a \`main\` agora, feche o PR (ele é reaberto no dia seguinte)."
+If you would rather have nothing go to \`main\` now, close the PR (it is opened again the next day)."
 }
 
 daily() {

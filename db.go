@@ -1,7 +1,7 @@
 package main
 
 // SQLite storage. openDB brings any forum.db from an earlier version up to
-// date, only ever adding to it: the earlier version can still open the
+// date without removing anything: the earlier version can still open the
 // result, so going back to it after an update keeps working.
 
 import (
@@ -179,9 +179,12 @@ func migrate(ctx context.Context, tx *sql.Tx) error {
 	// A brand-new database starts with one section, so the forum works at once.
 	// user_version marks it as set up: deleting that section later sticks.
 	if _, err := tx.ExecContext(ctx, schema+`
-		INSERT INTO boards (slug, name) SELECT 'geral', 'Geral'
+		INSERT INTO boards (slug, name) SELECT 'general', 'General'
 		WHERE (SELECT user_version FROM pragma_user_version) = 0 AND NOT EXISTS (SELECT 1 FROM boards);
-		PRAGMA user_version = 1;`); err != nil {
+		PRAGMA user_version = 1;
+		-- The first section used to be created under a non-English name.
+		UPDATE OR IGNORE boards SET slug = 'general', name = CASE name WHEN 'Geral' THEN 'General' ELSE name END
+		WHERE slug = 'geral';`); err != nil {
 		return err
 	}
 	for _, c := range newColumns {

@@ -2,14 +2,14 @@
 {{define "content"}}
 {{with .Profile}}
 <div class="card">
-  <h1>{{.Name}}{{if .IsAdmin}} <span class="mut">admin</span>{{end}}{{if .Banned}} <span class="mut">banido</span>{{end}}</h1>
-  <p class="mut">Membro desde {{month .CreatedAt}} · {{.Threads}} tópicos · {{.Posts}} mensagens</p>
-  {{if .Mods}}<p>Modera: {{range $i, $b := .Mods}}{{if $i}}, {{end}}<a href="/b/{{$b.Slug}}">{{$b.Name}}</a>{{end}}</p>{{end}}
+  <h1>{{.Name}}{{if .IsAdmin}} <span class="mut">admin</span>{{end}}{{if .Banned}} <span class="mut">banned</span>{{end}}</h1>
+  <p class="mut">Member since {{month .CreatedAt}} · {{.Threads}} threads · {{.Posts}} posts</p>
+  {{if .Mods}}<p>Moderates: {{range $i, $b := .Mods}}{{if $i}}, {{end}}<a href="/b/{{$b.Slug}}">{{$b.Name}}</a>{{end}}</p>{{end}}
   {{if .Bio}}<div class="text">{{.BioHTML}}</div>{{end}}
   {{if .Signature}}<div class="sig">{{.SigHTML}}</div>{{end}}
 </div>
 {{end}}
-{{if and .User (eq .User.ID .Profile.ID)}}<p><a href="/account">Editar perfil e trocar senha</a></p>{{end}}
-<h2>Mensagens</h2>
-{{if .Found}}{{template "postlist" .}}{{template "pager" .}}{{else}}<p class="empty">Nenhuma mensagem ainda.</p>{{end}}
+{{if and .User (eq .User.ID .Profile.ID)}}<p><a href="/account">Edit profile and change password</a></p>{{end}}
+<h2>Posts</h2>
+{{if .Found}}{{template "postlist" .}}{{template "pager" .}}{{else}}<p class="empty">No posts yet.</p>{{end}}
 {{end}}

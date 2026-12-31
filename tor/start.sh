@@ -13,8 +13,8 @@ f=/var/lib/tor/forum/hostname
   done
   if [ -s "$f" ]; then
     printf '\n========================================================================\n'
-    printf '  Forum online em:  http://%s\n' "$(cat "$f")"
-    printf '  (abra no Tor Browser; na 1a vez pode levar 1-2 min para responder)\n'
+    printf '  Forum online at:  http://%s\n' "$(cat "$f")"
+    printf '  (open it in Tor Browser; the first time it may take 1-2 min to answer)\n'
     printf '========================================================================\n\n'
   else
     echo "start.sh: Tor did not create $f in 5 minutes" >&2

@@ -150,9 +150,9 @@ func withCSRF(next http.Handler) http.Handler {
 			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 			if err != nil {
 				if _, tooBig := errors.AsType[*http.MaxBytesError](err); tooBig {
-					http.Error(w, "mensagem grande demais", http.StatusRequestEntityTooLarge)
+					http.Error(w, "message too large", http.StatusRequestEntityTooLarge)
 				} else {
-					http.Error(w, "requisição inválida", http.StatusBadRequest)
+					http.Error(w, "bad request", http.StatusBadRequest)
 				}
 				return
 			}
@@ -161,7 +161,7 @@ func withCSRF(next http.Handler) http.Handler {
 				form, _ = url.ParseQuery(string(body))
 			}
 			if subtle.ConstantTimeCompare([]byte(unmaskToken(form.Get("csrf"))), []byte(tok)) != 1 {
-				http.Error(w, "token CSRF inválido — recarregue a página e tente de novo", http.StatusForbidden)
+				http.Error(w, "invalid CSRF token — reload the page and try again", http.StatusForbidden)
 				return
 			}
 		}
