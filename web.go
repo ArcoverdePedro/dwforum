@@ -197,6 +197,7 @@ func parsePages() (map[string]*template.Template, error) {
 // view is what the pages get: the common part (site name, visitor, CSRF
 // token) and the fields of the page being shown.
 type view struct {
+	path    string // of the request, for Here
 	Site    string
 	User    *User
 	CSRF    string
@@ -261,6 +262,18 @@ func (v *view) PageURL(n int64) string {
 
 func (v *view) IsAdmin() bool { return v.User != nil && v.User.IsAdmin }
 
+// Here marks a link of the top bar when the visitor is on one of its pages,
+// or on a page below it.
+func (v *view) Here(paths ...string) template.HTMLAttr {
+	for _, p := range paths {
+		// Names ignore case, so /u/Anna and /u/anna are the same page.
+		if strings.EqualFold(v.path, p) || strings.HasPrefix(v.path, p+"/") {
+			return ` aria-current="page"`
+		}
+	}
+	return ""
+}
+
 // render builds the page whole in memory, then sends it the way that costs
 // the fewest bytes and round trips over Tor:
 //   - GET pages may stay in the browser's memory (Tor Browser keeps no disk
@@ -274,6 +287,7 @@ func (v *view) IsAdmin() bool { return v.User != nil && v.User.IsAdmin }
 //     and shrinks 3-4x. Safe with the CSRF token in the page thanks to the
 //     masking (maskToken).
 func (a *app) render(w http.ResponseWriter, r *http.Request, status int, page string, v view) {
+	v.path = r.URL.Path
 	v.Site, v.User, v.CSRF, v.RegOpen = a.cfg.title, currentUser(r), maskToken(csrfToken(r)), a.cfg.regOpen
 	var buf bytes.Buffer
 	if err := a.pages[page].Execute(&buf, &v); err != nil {

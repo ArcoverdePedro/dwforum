@@ -17,7 +17,7 @@ small, .meta, .sig, .mod, .help { font-size:.85rem; }
 main { padding-bottom:3rem; }
 nav { display:flex; flex-wrap:wrap; gap:.2rem 1.1rem; }
 .brand, .new, .title, .name { font-weight:600; }
-.brand, .name { color:var(--fg); }
+.brand, .who .name, nav [aria-current] { color:var(--fg); }
 .new { padding:0 .45rem; border-radius:9px; background:var(--acc); color:var(--bg); font-size:.8rem; }
 
 /* Lists, posts and boxes */
@@ -52,6 +52,7 @@ pre { margin:.4rem 0; padding:.6rem; background:var(--bg); }
 
 /* Forms */
 label { display:block; margin:0 0 .8rem; }
+.bar { margin:0 0 .8rem; }
 .inline, .inline label { display:inline; margin:0; }
 input, textarea, button { font:inherit; color:inherit; border:1px solid var(--line); border-radius:6px; accent-color:var(--acc); }
 label input:not([type=checkbox], [type=radio]), textarea, progress { display:block; width:100%; accent-color:var(--acc); }

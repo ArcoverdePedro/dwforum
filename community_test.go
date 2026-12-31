@@ -182,6 +182,42 @@ func TestFirstSectionRenamed(t *testing.T) {
 	}
 }
 
+// The top bar marks the page the visitor is on, and only that one.
+func TestCurrentPageMarked(t *testing.T) {
+	ta := newTestApp(t, noLimits)
+	anna, boss := ta.member("anna"), ta.member("boss")
+	ta.exec("UPDATE users SET is_admin = 1 WHERE name = 'boss'")
+	for _, c := range []struct {
+		who        *client
+		page, want string
+	}{
+		{ta.client(), "/", ""},
+		{ta.client(), "/login", "/login"},
+		{ta.client(), "/recent?page=1", "/recent"},
+		{anna, "/", ""},
+		{anna, "/b/general", ""},
+		{anna, "/search", "/search"},
+		{anna, "/notices", "/notices"},
+		{anna, "/u/anna", "/u/anna"},
+		{anna, "/u/ANNA", "/u/anna"},
+		{anna, "/account", "/u/anna"},
+		{anna, "/u/boss", ""},
+		{boss, "/reports", "/reports"},
+		{boss, "/admin", "/admin"},
+		{boss, "/admin/boards/1", "/admin"},
+	} {
+		body := ta.text(c.who, c.page)
+		n := 0
+		if c.want != "" {
+			n = 1
+			has(t, body, `href="`+c.want+`" aria-current="page"`, c.page)
+		}
+		if got := strings.Count(body, `aria-current="page"`); got != n {
+			t.Errorf("%s: %d links marked, want %d", c.page, got, n)
+		}
+	}
+}
+
 func TestQuoteAndNotices(t *testing.T) {
 	ta := newTestApp(t, noLimits)
 	anna, beth, carl := ta.member("anna"), ta.member("beth"), ta.member("carl")
