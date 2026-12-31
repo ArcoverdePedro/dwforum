@@ -6,6 +6,9 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"fmt"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -107,5 +110,57 @@ func TestUpdateScrubsDeletedText(t *testing.T) {
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM posts_fts WHERE posts_fts MATCH 'yesteryear'`).Scan(&n); err != nil || n != 1 {
 		t.Errorf("search after the update: %d (%v)", n, err)
+	}
+}
+
+// Connections that ask for a huge page and never read it cannot take all the
+// memory, and normal pages still come.
+func TestUnreadPagesAreBounded(t *testing.T) {
+	ta := newTestApp(t, noLimits)
+	ta.member("anna")
+	ctx := context.Background()
+	id, err := createThread(ctx, ta.a.writer, 1, 1, "Big", strings.Repeat(`"`, 20000), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range perPage - 1 {
+		if _, _, err := createPost(ctx, ta.a.writer, id, 1, strings.Repeat(`"`, 19990)+strconv.Itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sock := filepath.Join(ta.dir, "forum.sock")
+	ln, trust, err := listen("unix:" + sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startServer(t, ta, ln, trust)
+	big := fmt.Sprintf("GET /t/%d HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", id)
+	refused := make(chan bool, 40)
+	for range 40 {
+		c, err := net.Dial("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		if _, err := io.WriteString(c, big); err != nil {
+			t.Fatal(err)
+		}
+		go func() { // reads the status line only
+			b := make([]byte, 12)
+			_, _ = io.ReadFull(c, b)
+			refused <- string(b) == "HTTP/1.1 503"
+		}()
+	}
+	n := 0
+	for range 40 {
+		if <-refused {
+			n++
+		}
+	}
+	if n == 0 || n == 40 {
+		t.Errorf("%d of 40 huge pages refused, want some", n)
+	}
+	if res := roundTrip(t, "unix", sock, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"); !strings.HasPrefix(res, "HTTP/1.1 200") {
+		t.Errorf("front page meanwhile: %.60s", res)
 	}
 }

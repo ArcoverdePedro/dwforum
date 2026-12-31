@@ -32,6 +32,7 @@ const (
 	csrfKey
 	circuitKey
 	connKey
+	buildKey
 )
 
 func currentUser(r *http.Request) *User {

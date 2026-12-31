@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -110,7 +111,22 @@ type app struct {
 	searchLim *limiter
 	// Caps how many bcrypt hashes run at once.
 	pwSlots chan struct{}
+	// Caps how many pages are built at once.
+	buildSlots chan struct{}
+	// Bytes of big pages built and not sent yet (maxBigPages).
+	bigPages atomic.Int64
 }
+
+// A page is built whole in memory and stays there until the visitor has read
+// it, which a slow one puts off for as long as WriteTimeout allows. A page of
+// 50 of the longest posts takes some 7 MB: every connection asking for one
+// and not reading it would take 7 GB. So big pages share an allowance, and
+// past it answer 503. Normal pages never do.
+const (
+	maxBuilds   = 16
+	smallPage   = 128 << 10
+	maxBigPages = 128 << 20
+)
 
 func newApp(cfg config) (*app, error) {
 	writer, err := openDB(cfg.dbPath) // first: it creates the schema
@@ -144,6 +160,7 @@ func newApp(cfg config) (*app, error) {
 		actLim:       newLimiter(time.Second, 20),
 		searchLim:    newLimiter(time.Second, 10),
 		pwSlots:      make(chan struct{}, 2),
+		buildSlots:   make(chan struct{}, maxBuilds),
 	}, nil
 }
 
@@ -294,6 +311,14 @@ func (a *app) render(w http.ResponseWriter, r *http.Request, status int, page st
 		a.serverError(w, r, err)
 		return
 	}
+	releaseBuild(r)
+	if n := int64(buf.Cap()); n > smallPage {
+		defer a.bigPages.Add(-n)
+		if a.bigPages.Add(n) > maxBigPages {
+			overloaded(w)
+			return
+		}
+	}
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Vary", "Accept-Encoding")
@@ -386,6 +411,41 @@ func (a *app) serverError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	log.Printf("error: %s %q: %v", r.Method, r.URL.Path, err) // #nosec G706 -- %q escapes newlines, so a path cannot forge log lines
 	http.Error(w, "internal error", http.StatusInternalServerError)
+}
+
+func overloaded(w http.ResponseWriter) {
+	http.Error(w, "server busy, try again in a minute", http.StatusServiceUnavailable)
+}
+
+// withBuildSlot makes GETs wait for one of the few slots for building pages.
+// render gives it back before sending the page, so slow visitors hold none.
+func (a *app) withBuildSlot(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost || r.URL.Path == "/healthz" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		t := time.NewTimer(10 * time.Second)
+		defer t.Stop()
+		select {
+		case a.buildSlots <- struct{}{}:
+		case <-t.C:
+			overloaded(w)
+			return
+		case <-r.Context().Done():
+			a.serverError(w, r, r.Context().Err())
+			return
+		}
+		release := sync.OnceFunc(func() { <-a.buildSlots })
+		defer release()
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), buildKey, release)))
+	})
+}
+
+func releaseBuild(r *http.Request) {
+	if release, ok := r.Context().Value(buildKey).(func()); ok {
+		release()
+	}
 }
 
 func redirect(w http.ResponseWriter, r *http.Request, to string) {
