@@ -67,25 +67,36 @@ func env(key, def string) string {
 	return def
 }
 
-func envInt(key string, def int) int {
-	n, err := strconv.Atoi(env(key, strconv.Itoa(def)))
-	if err != nil || n < 0 {
-		return def
+// loadConfig reads the settings. A wrong one stops the start: a typo must not
+// open or close something without a word.
+func loadConfig() (config, error) {
+	var errs []error
+	envInt := func(key string, def int) int {
+		n, err := strconv.Atoi(env(key, strconv.Itoa(def)))
+		if err != nil || n < 0 || n > 1<<30 {
+			errs = append(errs, fmt.Errorf("%s must be a whole number, 0 or more", key))
+		}
+		return n
 	}
-	return n
-}
-
-func loadConfig() config {
-	return config{
+	regOpen, err := strconv.ParseBool(env("FORUM_REGISTRATION_OPEN", "true"))
+	if err != nil {
+		errs = append(errs, errors.New("FORUM_REGISTRATION_OPEN must be true or false"))
+	}
+	regCode := env("FORUM_REGISTRATION_CODE", "")
+	if regCode != "" && len(regCode) < 10 {
+		errs = append(errs, errors.New("FORUM_REGISTRATION_CODE must have at least 10 characters"))
+	}
+	cfg := config{
 		addr:         env("FORUM_ADDR", ":8080"),
 		dbPath:       env("FORUM_DB", "/data/forum.db"),
 		title:        env("FORUM_TITLE", "Forum"),
-		regOpen:      env("FORUM_REGISTRATION_OPEN", "true") == "true",
+		regOpen:      regOpen,
 		postCooldown: time.Duration(envInt("FORUM_POST_COOLDOWN", 15)) * time.Second,
 		postBurst:    envInt("FORUM_POST_BURST", 5),
-		regCode:      env("FORUM_REGISTRATION_CODE", ""),
+		regCode:      regCode,
 		maxDB:        int64(envInt("FORUM_MAX_DB_MB", 2048)) << 20,
 	}
+	return cfg, errors.Join(errs...)
 }
 
 type app struct {

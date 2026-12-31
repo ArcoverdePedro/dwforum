@@ -268,3 +268,20 @@ func TestPrivatePagesNotStored(t *testing.T) {
 		}
 	}
 }
+
+func TestWrongSettingsRefused(t *testing.T) {
+	if _, err := loadConfig(); err != nil {
+		t.Fatalf("defaults: %v", err)
+	}
+	for key, bad := range map[string]string{
+		"FORUM_REGISTRATION_OPEN": "flase", "FORUM_REGISTRATION_CODE": "short", "FORUM_POST_COOLDOWN": "15s",
+		"FORUM_POST_BURST": "-1", "FORUM_MAX_DB_MB": "2GB",
+	} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, bad)
+			if _, err := loadConfig(); err == nil {
+				t.Errorf("accepted %q", bad)
+			}
+		})
+	}
+}

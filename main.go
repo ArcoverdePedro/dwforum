@@ -29,7 +29,11 @@ func main() {
 }
 
 func run(args []string) int {
-	cfg := loadConfig()
+	cfg, err := loadConfig()
+	if err != nil {
+		log.Printf("settings: %v", err)
+		return 1
+	}
 	// -flag and --flag both work.
 	flag := ""
 	if len(args) > 0 {
