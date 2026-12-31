@@ -25,8 +25,10 @@ cleanup() {
     dc logs --no-color --tail 40 >&2 || true
   fi
   dc --profile test down --volumes --remove-orphans >/dev/null 2>&1 || true
+  rm -rf "$tmp"
   exit "$status"
 }
+tmp=$(mktemp -d)
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
@@ -94,17 +96,30 @@ vols() { docker run --rm -i --network none --user 0 --entrypoint sh \
   -v "${COMPOSE_PROJECT_NAME}_tor-data:/t" -v "${COMPOSE_PROJECT_NAME}_forum-data:/f" dwforum-stacktest-tor -c "$1"; }
 address=$(onion)
 dc exec -T forum /forum -backup /data/backup-1.db
-saved=$(mktemp)
-vols 'tar cz /t /f/backup-*.db' > "$saved"
-dc stop
-vols 'rm -rf /t/* /f/*'
-# shellcheck disable=SC2016 # expands inside the container
-vols 'tar xz -C / && cp -p "$(ls -t /f/backup-*.db | head -n 1)" /f/forum.db && rm -f /f/forum.db-wal /f/forum.db-shm' < "$saved"
-rm -f "$saved"
-dc up -d --wait --wait-timeout 300
-[ "$(onion)" = "$address" ] || fail "the restored key gives another address"
-visitor read
+# lose_and_restore FILE: empties both volumes and restores them from FILE.
+lose_and_restore() {
+  dc stop
+  vols 'rm -rf /t/* /f/*'
+  # shellcheck disable=SC2016 # expands inside the container
+  vols 'tar xz -C / && cp -p "$(ls -t /f/backup-*.db | head -n 1)" /f/forum.db && rm -f /f/forum.db-wal /f/forum.db-shm' < "$1"
+  dc up -d --wait --wait-timeout 300
+  [ "$(onion)" = "$address" ] || fail "the restored key gives another address"
+  visitor read
+}
+vols 'tar cz /t /f/backup-*.db' > "$tmp/manual.tgz"
+lose_and_restore "$tmp/manual.tgz"
 echo "onion key: ok"
+
+echo "--- encrypted backup for another machine"
+# "Another machine" is a gpg home that the script does not get to see.
+mkdir -m 700 "$tmp/away" "$tmp/server"
+away() { gpg --homedir "$tmp/away" --batch --quiet --pinentry-mode loopback --passphrase '' "$@"; }
+away --quick-gen-key dwforum-backup default default never
+away --armor --export dwforum-backup > "$tmp/backup.asc"
+GNUPGHOME="$tmp/server" deploy/backup-offsite.sh "$tmp/backup.asc" "$tmp/out"
+away -d "$tmp/out/dwforum-$(date +%u).tgz.gpg" > "$tmp/offsite.tgz"
+lose_and_restore "$tmp/offsite.tgz"
+echo "encrypted backup: ok"
 
 echo "--- deploy/update.sh"
 # The script the server runs every night: backup, rebuild, restart.
