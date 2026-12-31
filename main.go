@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const usage = "usage: forum [-healthcheck | -make-admin NAME | -backup PATH]"
+const usage = "usage: forum [-healthcheck | -make-admin NAME | -rename OLD NEW | -backup PATH]"
 
 func main() {
 	log.SetFlags(0)
@@ -42,6 +42,8 @@ func run(args []string) int {
 		return healthcheck(cfg.addr)
 	case flag == "make-admin" && len(args) == 2:
 		return withDB(cfg, func(ctx context.Context, a *app) error { return makeAdmin(ctx, a, args[1]) })
+	case flag == "rename" && len(args) == 3:
+		return withDB(cfg, func(ctx context.Context, a *app) error { return rename(ctx, a, args[1], args[2]) })
 	case flag == "backup" && len(args) == 2:
 		return withDB(cfg, func(ctx context.Context, a *app) error {
 			if err := backupDB(ctx, a.writer, args[1]); err != nil {
@@ -98,6 +100,27 @@ func makeAdminPW(ctx context.Context, a *app, name string) (string, error) {
 		return "", nil
 	}
 	return pw, nil
+}
+
+// rename gives an account another name, everywhere it shows.
+func rename(ctx context.Context, a *app, from, to string) error {
+	if !validName(to) {
+		return fmt.Errorf("rename: invalid name %q: %s", to, nameRule)
+	}
+	res, err := a.writer.ExecContext(ctx, `UPDATE users SET name = ? WHERE name = ?`, to, from)
+	if isUniqueViolation(err) {
+		return fmt.Errorf("rename: %q is already taken", to)
+	}
+	if err != nil {
+		return fmt.Errorf("rename: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("rename: %w", err)
+	} else if n == 0 {
+		return fmt.Errorf("rename: no account named %q", from)
+	}
+	fmt.Printf("%s is now %s\n", from, to)
+	return nil
 }
 
 // superuser is what ensureSuperuser did.

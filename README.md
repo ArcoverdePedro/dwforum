@@ -94,6 +94,12 @@ That is it: the forum comes with a **General** section and with the admin set in
 
 Without `SUPERUSER`, create the admin by hand: `sudo docker compose exec forum /forum -make-admin YOUR_NAME` (shows a random password once; if the account already exists, it only promotes it to admin).
 
+**Pick an admin name that says nothing about you.** Anybody can open `/u/NAME` and see that the account is an admin. To change it later, rename the account first and then put the new name in `SUPERUSER` in `.env`, or the next start creates the old one again:
+
+```sh
+sudo docker compose exec forum /forum -rename OLD NEW
+```
+
 Through the **admin** link at the top of the page you can:
 - create, edit and delete sections, and choose each one's category and moderators;
 - see the users and ban or unban them, generate a new password (for someone who forgot theirs) or delete the account with all its posts;
@@ -244,6 +250,7 @@ A `forum.db` from any earlier version is updated by itself on the first start, w
 
 ## Operational care
 
+- The forum can be recognized as dwforum: its pages and their headers are the same as this public repository's. Whoever runs it should not be known for doing so.
 - Do not run other public services (a regular website, SSH with an identifiable banner, etc.) on the same server without thinking about correlation.
 - The forum shows times in UTC (without saying so on the pages) and does not log IPs or user agents. Docker's logs keep only app errors and Tor's messages (rotated, 10 MB at most).
 - If an update leaves the forum down, the timer fails: check with `systemctl --failed` and `journalctl -u forum-update`.

@@ -230,3 +230,23 @@ func TestExamplePasswordsRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestRename(t *testing.T) {
+	ta := newTestApp(t, noLimits)
+	ta.admin("realname")
+	ta.member("other")
+	ctx := context.Background()
+	for _, c := range [][2]string{{"realname", "x"}, {"realname", "Other"}, {"nobody", "keeper"}} {
+		if err := rename(ctx, ta.a, c[0], c[1]); err == nil {
+			t.Errorf("accepted %q", c)
+		}
+	}
+	if err := rename(ctx, ta.a, "RealName", "keeper"); err != nil {
+		t.Fatal(err)
+	}
+	code, _ := ta.client().get("/u/realname")
+	wantCode(t, code, http.StatusNotFound, "old name")
+	if code, body := ta.client().login("keeper", goodPW); code != 200 || !strings.Contains(body, "/admin") {
+		t.Errorf("login with the new name: %d", code)
+	}
+}
