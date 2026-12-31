@@ -179,6 +179,16 @@ func ensureSuperuser(ctx context.Context, a *app, name, pw string) (superuser, e
 	return suCreated, nil
 }
 
+// signupWarning is said at the start when anybody can create accounts in
+// bulk; "" when not. Only a warning: forums already running like this must
+// keep starting after an update.
+func signupWarning(cfg config) string {
+	if !cfg.regOpen || cfg.regCode != "" {
+		return ""
+	}
+	return "warning: sign-ups are open to anybody: accounts made in bulk can fill the database. Set FORUM_REGISTRATION_CODE, or FORUM_REGISTRATION_OPEN=false"
+}
+
 func serveMain(cfg config) int {
 	a, err := newApp(cfg)
 	if err != nil {
@@ -209,6 +219,9 @@ func serveMain(cfg config) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	go a.cleanupLoop(ctx)
+	if w := signupWarning(cfg); w != "" {
+		log.Print(w)
+	}
 	log.Printf("listening on %s", cfg.addr)
 	if err := serve(ctx, ln, trustProxy, a.routes(), maxConns); err != nil {
 		log.Print(err)

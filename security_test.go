@@ -285,3 +285,34 @@ func TestWrongSettingsRefused(t *testing.T) {
 		})
 	}
 }
+
+// Open sign-ups without an invitation code are said out loud at the start.
+func TestOpenSignupsWarning(t *testing.T) {
+	const code = "open-sesame-1"
+	for _, c := range []struct {
+		open bool
+		code string
+		want bool
+	}{{true, "", true}, {true, code, false}, {false, "", false}, {false, code, false}} {
+		got := signupWarning(config{regOpen: c.open, regCode: c.code})
+		if (got != "") != c.want {
+			t.Errorf("open %v, code %q: warning %q", c.open, c.code, got)
+		}
+	}
+}
+
+// The README's example code must be changed, or everybody would know it.
+func TestExampleCodeRefused(t *testing.T) {
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`FORUM_REGISTRATION_CODE: (\S+)`).FindSubmatch(readme)
+	if m == nil {
+		t.Fatal("no example found in README.md")
+	}
+	t.Setenv("FORUM_REGISTRATION_CODE", string(m[1]))
+	if _, err := loadConfig(); err == nil {
+		t.Errorf("accepted %s", m[1])
+	}
+}

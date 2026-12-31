@@ -57,6 +57,7 @@ services:
       FORUM_TITLE: My Forum
       SUPERUSER: admin
       SUPERPASS: change-me-now   # 10 to 72 characters, no $
+      FORUM_REGISTRATION_CODE: change-me   # invitation code, 10 characters or more, no $
     volumes:
       - forum-data:/data
       - forum-sock:/run/forum
@@ -82,7 +83,7 @@ volumes:
   tor-data:
 ```
 
-Change the password **before** starting: the admin is created the first time, and changing the file later does not change their password.
+Change the password **before** starting: the admin is created the first time, and changing the file later does not change their password. Change the invitation code too (`openssl rand -hex 16` makes a good one): sign-up asks for it, so only the people you give it to can create accounts. The forum does not start with either example.
 
 ```sh
 docker compose up -d
@@ -99,10 +100,12 @@ It needs only one file; nothing is compiled on the server (images for `amd64`):
 ```sh
 sudo mkdir -p /opt/dwforum && cd /opt/dwforum
 sudo curl --socks5-hostname 127.0.0.1:9050 -fsSLO https://raw.githubusercontent.com/ArcoverdePedro/dwforum/main/docker-compose.yml
-printf 'SUPERUSER=admin\nSUPERPASS=change-this-password\n' | sudo tee .env >/dev/null && sudo chmod 600 .env && sudo nano .env
+printf 'SUPERUSER=admin\nSUPERPASS=change-this-password\nFORUM_REGISTRATION_CODE=%s\n' "$(openssl rand -hex 16)" | sudo tee .env >/dev/null && sudo chmod 600 .env && sudo nano .env
 sudo docker compose pull && sudo docker compose up -d
 sudo docker compose logs tor | grep onion                      # your .onion address
 ```
+
+`FORUM_REGISTRATION_CODE` comes out random: it is the invitation code that sign-up asks for, to give to whoever you want in the forum.
 
 There are two images, because the forum has no network and only Tor talks to it: `ghcr.io/arcoverdepedro/dwforum` and `ghcr.io/arcoverdepedro/dwforum-tor`. Downloading them is anonymous, with no account or token. This way has no automatic backup: to get one, use the clone of the repository (below) with `FORUM_USE_IMAGES=true` in `.env`.
 
@@ -111,7 +114,7 @@ There are two images, because the forum has no network and only Tor talks to it:
 ```sh
 sudo git clone https://github.com/ArcoverdePedro/dwforum.git /opt/dwforum
 cd /opt/dwforum
-sudo cp .env.example .env && sudo chmod 600 .env && sudo nano .env               # set SUPERUSER and SUPERPASS (admin)
+sudo cp .env.example .env && sudo chmod 600 .env && sudo nano .env               # set SUPERUSER, SUPERPASS (admin) and FORUM_REGISTRATION_CODE
 sudo docker compose up -d --build                           # builds and starts (a few minutes the 1st time)
 sudo docker compose logs tor | grep onion                      # your .onion address
 
