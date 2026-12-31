@@ -27,6 +27,14 @@ services:
     image: ghcr.io/arcoverdepedro/dwforum:latest
     restart: unless-stopped
     network_mode: none          # no internet: only Tor talks to the forum
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    pids_limit: 256
+    logging: &logging
+      driver: local
+      options: { max-size: "5m", max-file: "2" }
     environment:
       FORUM_TITLE: My Forum
       SUPERUSER: admin
@@ -38,6 +46,12 @@ services:
   tor:
     image: ghcr.io/arcoverdepedro/dwforum-tor:latest
     restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    pids_limit: 256
+    logging: *logging
     depends_on:
       - forum
     volumes:
@@ -58,7 +72,7 @@ docker compose logs tor | grep onion             # your .onion address (if it do
 docker compose pull && docker compose up -d      # update: at least once a month
 ```
 
-`docker compose down` stops the forum without losing anything. **Never use `down -v`:** it deletes the posts and the `.onion` key. There is no automatic backup (see [Backups](#backups-the-only-thing-you-need-to-keep)). For a real server, prefer one of the options below, which restrict the containers further, limit the logs and keep the password in a separate file.
+`docker compose down` stops the forum without losing anything. **Never use `down -v`:** it deletes the posts and the `.onion` key. There is no automatic backup (see [Backups](#backups-the-only-thing-you-need-to-keep)). For a real server, prefer one of the options below, which keep the password in a separate file.
 
 ### With the ready-made images
 
