@@ -36,8 +36,8 @@ check_page() {
     --unix-socket /run/forum/forum.sock -w '\n%{http_code}' http://forum/)
   code=$(printf '%s\n' "$out" | tail -n 1)
   [ "$code" = 200 ] || fail "GET / returned $code"
-  printf '%s\n' "$out" | grep -q 'Geral' || fail "GET / does not list the Geral board"
-  echo "GET / -> 200, Geral listed"
+  printf '%s\n' "$out" | grep -q 'General' || fail "GET / does not list the General board"
+  echo "GET / -> 200, General listed"
 }
 
 # A visitor in the real container (ci/stack-test/visitor.sh).

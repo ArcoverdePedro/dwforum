@@ -1,6 +1,6 @@
 /* One small file, system fonts, no images: light over Tor, and the same in
    "Safest" mode. A single dark theme on purpose: Tor Browser hides the
-   visitor's colour-scheme preference. */
+   visitor's color-scheme preference. */
 :root { color-scheme:dark; --bg:#0f1116; --panel:#171a21; --head:#1d2029; --line:#2a2f3b; --fg:#e7e7ea; --mut:#9a9fab; --acc:#b99af5; --btn:#352a55; --bad:#f09191; }
 * { box-sizing:border-box; }
 body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.55 system-ui, sans-serif; overflow-wrap:anywhere; }

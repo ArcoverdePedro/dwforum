@@ -1,13 +1,13 @@
-{{define "title"}}Avisos — {{.Site}}{{end}}
+{{define "title"}}Notices — {{.Site}}{{end}}
 {{define "content"}}
-<h1>Avisos</h1>
+<h1>Notices</h1>
 {{if .Found}}
 {{if .User.Notices}}
 <form method="post" action="/notices">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <button class="small">marcar todos como vistos</button>
+  <button class="small">mark all as seen</button>
 </form>
 {{end}}
 {{template "postlist" .}}{{template "pager" .}}
-{{else}}<p class="empty">Nenhum aviso.</p>{{end}}
+{{else}}<p class="empty">No notices.</p>{{end}}
 {{end}}

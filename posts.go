@@ -232,9 +232,9 @@ type Reaction struct {
 }
 
 var reactionKinds = []Reaction{
-	{Kind: "up", Emoji: "👍", Label: "a favor"},
-	{Kind: "down", Emoji: "👎", Label: "contra"},
-	{Kind: "think", Emoji: "🤔", Label: "me fez pensar"},
+	{Kind: "up", Emoji: "👍", Label: "for"},
+	{Kind: "down", Emoji: "👎", Label: "against"},
+	{Kind: "think", Emoji: "🤔", Label: "made me think"},
 }
 
 // loadReactions gives every post all kinds, those with no reactions too.
@@ -502,7 +502,7 @@ func (a *app) acting(w http.ResponseWriter, r *http.Request) bool {
 	if a.actLim.allow(strconv.FormatInt(currentUser(r).ID, 10)) {
 		return true
 	}
-	a.fail(w, r, http.StatusTooManyRequests, "Muitas ações seguidas. Aguarde alguns segundos.")
+	a.fail(w, r, http.StatusTooManyRequests, "Too many actions in a row. Wait a few seconds.")
 	return false
 }
 
@@ -514,7 +514,7 @@ func (a *app) post(w http.ResponseWriter, r *http.Request, id int64) *postInfo {
 		return nil
 	}
 	if p == nil {
-		a.fail(w, r, http.StatusNotFound, "Post não encontrado.")
+		a.fail(w, r, http.StatusNotFound, "Post not found.")
 	}
 	return p
 }
@@ -526,16 +526,16 @@ func (a *app) ownPost(w http.ResponseWriter, r *http.Request, id int64) *postInf
 	case p == nil:
 		return nil
 	case p.UserID != currentUser(r).ID:
-		a.fail(w, r, http.StatusForbidden, "Este post não é seu.")
+		a.fail(w, r, http.StatusForbidden, "This post is not yours.")
 		return nil
 	case p.Locked && !currentUser(r).IsAdmin:
-		a.fail(w, r, http.StatusForbidden, "Este tópico está trancado.")
+		a.fail(w, r, http.StatusForbidden, "This thread is locked.")
 		return nil
 	}
 	return p
 }
 
-// replyForm is the reply page of its own that "citar" opens.
+// replyForm is the reply page of its own that "quote" opens.
 func (a *app) replyForm(w http.ResponseWriter, r *http.Request, id int64) {
 	t, err := threadByID(r.Context(), a.readers, id)
 	if err != nil {
@@ -543,7 +543,7 @@ func (a *app) replyForm(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	if t == nil {
-		a.fail(w, r, http.StatusNotFound, "Tópico não encontrado.")
+		a.fail(w, r, http.StatusNotFound, "Thread not found.")
 		return
 	}
 	c := composeReply(t)
@@ -562,12 +562,12 @@ func (a *app) replyForm(w http.ResponseWriter, r *http.Request, id int64) {
 
 func composeReply(t *ThreadRow) compose {
 	path := fmt.Sprintf("/t/%d", t.ID)
-	return compose{Heading: "Responder: " + t.Title, Action: path, Back: path, Submit: "Responder"}
+	return compose{Heading: "Reply: " + t.Title, Action: path, Back: path, Submit: "Reply"}
 }
 
 func composeEdit(p *postInfo) compose {
 	return compose{
-		Heading: "Editar post", Action: fmt.Sprintf("/p/%d/edit", p.ID), Back: p.URL(), Submit: "Salvar",
+		Heading: "Edit post", Action: fmt.Sprintf("/p/%d/edit", p.ID), Back: p.URL(), Submit: "Save",
 		HasTitle: p.IsFirst, Title: p.Title, Body: p.Body, DeleteAction: fmt.Sprintf("/p/%d/delete", p.ID),
 	}
 }
@@ -589,7 +589,7 @@ func (a *app) edit(w http.ResponseWriter, r *http.Request, id int64) {
 	}
 	body, ok2 := cleanText(r.PostForm.Get("body"), 1, 20000)
 	if !ok1 || !ok2 {
-		a.fail(w, r, http.StatusBadRequest, "Título deve ter de 3 a 120 caracteres e a mensagem de 1 a 20000.")
+		a.fail(w, r, http.StatusBadRequest, "The title must have 3 to 120 characters and the message 1 to 20000.")
 		return
 	}
 	if isPreview(r) {
@@ -614,13 +614,13 @@ func (a *app) deleteOwn(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	if r.PostForm.Get("confirm") != "yes" {
-		a.fail(w, r, http.StatusBadRequest, "Marque a confirmação para apagar o post.")
+		a.fail(w, r, http.StatusBadRequest, "Tick the confirmation to delete the post.")
 		return
 	}
 	err := deleteOwnPost(r.Context(), a.writer, p)
 	switch {
 	case errors.Is(err, errHasReplies):
-		a.fail(w, r, http.StatusConflict, "Este tópico já tem respostas. Você pode editar o post, ou pedir a um moderador para apagar o tópico.")
+		a.fail(w, r, http.StatusConflict, "This thread already has replies. You can edit the post, or ask a moderator to delete the thread.")
 	case err != nil:
 		a.serverError(w, r, err)
 	case p.IsFirst:
@@ -636,7 +636,7 @@ func (a *app) react(w http.ResponseWriter, r *http.Request) {
 	f := strings.Split(r.PostForm.Get("r"), ":")
 	known := len(f) == 3 && slices.ContainsFunc(reactionKinds, func(k Reaction) bool { return k.Kind == f[1] })
 	if !known {
-		a.fail(w, r, http.StatusBadRequest, "Reação inválida.")
+		a.fail(w, r, http.StatusBadRequest, "Invalid reaction.")
 		return
 	}
 	id, err := strconv.ParseInt(f[0], 10, 64)
@@ -662,11 +662,11 @@ func (a *app) vote(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	if t == nil {
-		a.fail(w, r, http.StatusNotFound, "Tópico não encontrado.")
+		a.fail(w, r, http.StatusNotFound, "Thread not found.")
 		return
 	}
 	if t.Locked {
-		a.fail(w, r, http.StatusForbidden, "Este tópico está trancado: a votação acabou.")
+		a.fail(w, r, http.StatusForbidden, "This thread is locked: voting is over.")
 		return
 	}
 	if !a.acting(w, r) {
@@ -679,7 +679,7 @@ func (a *app) vote(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	if !ok {
-		a.fail(w, r, http.StatusBadRequest, "Escolha uma das opções.")
+		a.fail(w, r, http.StatusBadRequest, "Choose one of the options.")
 		return
 	}
 	redirect(w, r, fmt.Sprintf("/t/%d", id))
@@ -698,7 +698,7 @@ func (a *app) report(w http.ResponseWriter, r *http.Request, id int64) {
 	}
 	reason, ok := cleanText(r.PostForm.Get("reason"), 1, 500)
 	if !ok {
-		a.fail(w, r, http.StatusBadRequest, "Diga o motivo, em até 500 caracteres.")
+		a.fail(w, r, http.StatusBadRequest, "Give a reason, in up to 500 characters.")
 		return
 	}
 	if !a.acting(w, r) {
@@ -709,7 +709,7 @@ func (a *app) report(w http.ResponseWriter, r *http.Request, id int64) {
 		a.serverError(w, r, err)
 		return
 	}
-	a.done(w, r, "Denúncia enviada. Obrigado: a moderação vai olhar.")
+	a.done(w, r, "Report sent. Thank you: a moderator will look at it.")
 }
 
 func (a *app) reports(w http.ResponseWriter, r *http.Request) {

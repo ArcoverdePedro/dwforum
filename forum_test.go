@@ -46,7 +46,7 @@ func newTestApp(t *testing.T, tweak func(*app)) *testApp {
 	dir := t.TempDir()
 	a, err := newApp(config{
 		dbPath:       filepath.Join(dir, "forum.db"),
-		title:        "Teste",
+		title:        "Test",
 		regOpen:      true,
 		postCooldown: 0,
 		postBurst:    1,
@@ -195,7 +195,7 @@ func TestForumFlow(t *testing.T) {
 	admin.register("admin")
 	ta.exec("UPDATE users SET is_admin = 1 WHERE name = 'admin'")
 
-	code, _ := admin.post("/admin/boards", "slug", "avisos", "name", "Avisos", "description", "Recados")
+	code, _ := admin.post("/admin/boards", "slug", "news", "name", "News", "description", "Announcements")
 	wantCode(t, code, 200, "create board")
 
 	user := ta.client()
@@ -205,31 +205,31 @@ func TestForumFlow(t *testing.T) {
 	code, _ = user.get("/admin")
 	wantCode(t, code, 404, "user on /admin")
 
-	code, body := user.post("/b/geral", "title", "Olá mundo", "body", "<script>alert(1)</script>")
-	if code != 200 || !strings.Contains(body, "Olá mundo") {
+	code, body := user.post("/b/general", "title", "Hello world", "body", "<script>alert(1)</script>")
+	if code != 200 || !strings.Contains(body, "Hello world") {
 		t.Fatalf("new thread: %d", code)
 	}
 	if strings.Contains(body, "<script>") || !strings.Contains(body, "&lt;script&gt;") {
 		t.Error("post body was not escaped")
 	}
 
-	code, body = user.post("/t/1", "body", "segunda mensagem")
-	if code != 200 || !strings.Contains(body, "segunda mensagem") {
+	code, body = user.post("/t/1", "body", "second message")
+	if code != 200 || !strings.Contains(body, "second message") {
 		t.Errorf("reply: %d", code)
 	}
 
 	// Anonymous visitors can read but not post.
 	anon := ta.client()
-	if code, body := anon.get("/b/geral"); code != 200 || !strings.Contains(body, "Olá mundo") {
+	if code, body := anon.get("/b/general"); code != 200 || !strings.Contains(body, "Hello world") {
 		t.Errorf("anon board view: %d", code)
 	}
-	if code, body := anon.post("/t/1", "body", "spam"); code != 200 || !strings.Contains(body, "Entrar") {
+	if code, body := anon.post("/t/1", "body", "spam"); code != 200 || !strings.Contains(body, "<h1>Log in</h1>") {
 		t.Errorf("anon reply should redirect to login: %d", code)
 	}
 
 	// Admin locks the thread; user can no longer reply.
 	admin.post("/admin/threads/1/lock", "locked", "1")
-	code, _ = user.post("/t/1", "body", "depois de trancar")
+	code, _ = user.post("/t/1", "body", "after locking")
 	wantCode(t, code, 403, "reply to locked thread")
 
 	// Ban with purge removes the user's content and session.
@@ -256,13 +256,13 @@ func TestPostCooldown(t *testing.T) {
 	ta.exec("INSERT INTO boards (slug, name) VALUES ('b', 'B')")
 	c := ta.client()
 	c.register("carol")
-	code, _ := c.post("/b/b", "title", "um", "body", "x")
+	code, _ := c.post("/b/b", "title", "ab", "body", "x")
 	wantCode(t, code, 400, "short title")
-	code, _ = c.post("/b/b", "title", "primeiro", "body", "x")
+	code, _ = c.post("/b/b", "title", "first", "body", "x")
 	wantCode(t, code, 200, "first post")
-	code, body := c.post("/b/b", "title", "segundo", "body", "x")
+	code, body := c.post("/b/b", "title", "second", "body", "x")
 	wantCode(t, code, 429, "cooldown")
-	if !strings.Contains(body, "Aguarde 60 segundos") {
+	if !strings.Contains(body, "Wait 60 seconds") {
 		t.Errorf("wait shown: %s", body)
 	}
 }
@@ -328,8 +328,8 @@ func TestDeleteCascades(t *testing.T) {
 	bob.register("bob")
 
 	// Thread by admin, reply by bob; deleting the opening post removes both.
-	admin.post("/b/geral", "title", "primeiro", "body", "abre")
-	bob.post("/t/1", "body", "resposta")
+	admin.post("/b/general", "title", "first", "body", "opening")
+	bob.post("/t/1", "body", "me too")
 	if n := ta.count("SELECT COUNT(*) FROM posts"); n != 2 {
 		t.Fatalf("setup: %d posts", n)
 	}
@@ -345,9 +345,9 @@ func TestDeleteCascades(t *testing.T) {
 	}
 
 	// Deleting a board removes its threads and every post in them.
-	admin.post("/b/geral", "title", "segundo", "body", "abre")
-	bob.post("/t/2", "body", "resposta")
-	board := ta.count("SELECT id FROM boards WHERE slug = 'geral'")
+	admin.post("/b/general", "title", "second", "body", "opening")
+	bob.post("/t/2", "body", "me too")
+	board := ta.count("SELECT id FROM boards WHERE slug = 'general'")
 	admin.post(fmt.Sprintf("/admin/boards/%d/delete", board), "confirm", "yes")
 	if n := ta.count("SELECT COUNT(*) FROM threads") + ta.count("SELECT COUNT(*) FROM posts"); n != 0 {
 		t.Errorf("deleting a board left %d threads and posts", n)
@@ -377,7 +377,7 @@ func TestLongNonLatinPost(t *testing.T) {
 	ta := newTestApp(t, nil)
 	c := ta.client()
 	c.register("ivan")
-	code, _ := c.post("/b/geral", "title", "russo", "body", strings.Repeat("д", 20000))
+	code, _ := c.post("/b/general", "title", "russian", "body", strings.Repeat("д", 20000))
 	wantCode(t, code, 200, "long post")
 }
 
@@ -409,18 +409,18 @@ func TestNoDefaultPages(t *testing.T) {
 	ta := newTestApp(t, nil)
 	c := ta.client()
 	for _, p := range []string{"/nope", "/static/", "/static/style.css", "/static/../go.mod", "/t/abc", "/t/-1", "/admin"} {
-		if code, body := c.get(p); code != 404 || !strings.Contains(body, "Voltar ao início") {
+		if code, body := c.get(p); code != 404 || !strings.Contains(body, "Back to home") {
 			t.Errorf("GET %s: %d %s", p, code, body)
 		}
 	}
-	if code, body := c.send(http.MethodPut, "/b/x", nil); code != 404 || !strings.Contains(body, "Voltar ao início") {
+	if code, body := c.send(http.MethodPut, "/b/x", nil); code != 404 || !strings.Contains(body, "Back to home") {
 		t.Errorf("PUT: %d", code)
 	}
 	// Answered at once, not through a redirect to the cleaned path, whose
 	// page would be Go's default one.
 	rec := httptest.NewRecorder()
 	ta.h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/static/../go.mod", nil))
-	if rec.Code != 404 || !strings.Contains(rec.Body.String(), "Voltar ao início") {
+	if rec.Code != 404 || !strings.Contains(rec.Body.String(), "Back to home") {
 		t.Errorf("unclean path: %d %s", rec.Code, rec.Body.String())
 	}
 }
@@ -450,8 +450,8 @@ func TestSeedBoard(t *testing.T) {
 		}
 		return n
 	}
-	if n := countBoards("SELECT COUNT(*) FROM boards WHERE slug = 'geral'"); n != 1 {
-		t.Errorf("new database: %d 'geral' boards", n)
+	if n := countBoards("SELECT COUNT(*) FROM boards WHERE slug = 'general'"); n != 1 {
+		t.Errorf("new database: %d 'general' boards", n)
 	}
 	if n := countBoards("SELECT COUNT(*) FROM boards"); n != 0 {
 		t.Error("deleted section came back after restart")
@@ -462,15 +462,15 @@ func TestSeedBoard(t *testing.T) {
 func TestMakeAdmin(t *testing.T) {
 	ta := newTestApp(t, noLimits)
 	ctx := context.Background()
-	pw, err := makeAdminPW(ctx, ta.a, "chefe")
+	pw, err := makeAdminPW(ctx, ta.a, "boss")
 	if err != nil || len(pw) != 20 {
 		t.Fatalf("make-admin: %q %v", pw, err)
 	}
-	if code, body := ta.client().login("chefe", pw); code != 200 || !strings.Contains(body, "/admin") {
+	if code, body := ta.client().login("boss", pw); code != 200 || !strings.Contains(body, "/admin") {
 		t.Errorf("new admin cannot log in: %d", code)
 	}
-	ta.client().register("bia")
-	if pw, err := makeAdminPW(ctx, ta.a, "bia"); pw != "" || err != nil {
+	ta.client().register("beth")
+	if pw, err := makeAdminPW(ctx, ta.a, "beth"); pw != "" || err != nil {
 		t.Errorf("promote existing: %q %v", pw, err)
 	}
 	if _, err := makeAdminPW(ctx, ta.a, "x y"); err == nil {
@@ -485,55 +485,55 @@ func TestSuperuserFromEnv(t *testing.T) {
 	if su, err := ensure("", ""); su != suNotSet || err != nil {
 		t.Errorf("nothing set: %v %v", su, err)
 	}
-	for _, c := range [][2]string{{"chefe", ""}, {"x y", "senha-longa-1"}, {"chefe", "curta"}} {
+	for _, c := range [][2]string{{"boss", ""}, {"x y", "long-password-1"}, {"boss", "short"}} {
 		if _, err := ensure(c[0], c[1]); err == nil {
 			t.Errorf("accepted %q", c)
 		}
 	}
-	if su, err := ensure("chefe", "senha-longa-1"); su != suCreated || err != nil {
+	if su, err := ensure("boss", "long-password-1"); su != suCreated || err != nil {
 		t.Errorf("create: %v %v", su, err)
 	}
-	if su, _ := ensure("CHEFE", "outra-senha-2"); su != suExistsAdmin {
+	if su, _ := ensure("BOSS", "other-password-2"); su != suExistsAdmin {
 		t.Errorf("existing account (any case) is ignored: %v", su)
 	}
-	ta.client().register("bia")
-	if su, _ := ensure("bia", "senha-longa-1"); su != suExistsMember {
+	ta.client().register("beth")
+	if su, _ := ensure("beth", "long-password-1"); su != suExistsMember {
 		t.Errorf("a member's account is neither changed nor promoted: %v", su)
 	}
-	if code, body := ta.client().login("chefe", "senha-longa-1"); code != 200 || !strings.Contains(body, "/admin") {
+	if code, body := ta.client().login("boss", "long-password-1"); code != 200 || !strings.Contains(body, "/admin") {
 		t.Errorf("superuser: %d", code)
 	}
-	code, _ := ta.client().login("chefe", "outra-senha-2")
+	code, _ := ta.client().login("boss", "other-password-2")
 	wantCode(t, code, 401, "password changed by a second start")
 }
 
 // Admins can unban, reset passwords and delete accounts; other admins are safe.
 func TestAdminManagesUsers(t *testing.T) {
 	ta := newTestApp(t, noLimits)
-	pw, err := makeAdminPW(context.Background(), ta.a, "chefe")
+	pw, err := makeAdminPW(context.Background(), ta.a, "boss")
 	if err != nil {
 		t.Fatal(err)
 	}
 	admin := ta.client()
-	admin.login("chefe", pw)
+	admin.login("boss", pw)
 	user := ta.client()
-	user.register("davi")
-	user.post("/b/geral", "title", "meu tópico", "body", "oi")
-	id := ta.count("SELECT id FROM users WHERE name = 'davi'")
+	user.register("derek")
+	user.post("/b/general", "title", "my thread", "body", "hi")
+	id := ta.count("SELECT id FROM users WHERE name = 'derek'")
 
-	if _, body := admin.get("/admin"); !strings.Contains(body, "davi") {
-		t.Error("user list does not show davi")
+	if _, body := admin.get("/admin"); !strings.Contains(body, "derek") {
+		t.Error("user list does not show derek")
 	}
 
 	// Ban, then unban: the account can log in again.
-	admin.post("/admin/ban", "name", "davi")
+	admin.post("/admin/ban", "name", "derek")
 	admin.post(fmt.Sprintf("/admin/users/%d/unban", id))
-	code, _ := ta.client().login("davi", goodPW)
+	code, _ := ta.client().login("derek", goodPW)
 	wantCode(t, code, 200, "unbanned user login")
 
 	// New password: shown to the admin, old sessions end, old password fails.
 	code, body := admin.post(fmt.Sprintf("/admin/users/%d/password", id))
-	const marker = "Nova senha de davi: "
+	const marker = "New password for derek: "
 	i := strings.Index(body, marker)
 	if i < 0 {
 		t.Fatalf("reset password: %d %s", code, body)
@@ -542,21 +542,21 @@ func TestAdminManagesUsers(t *testing.T) {
 	if _, body := user.get("/"); strings.Contains(body, "/notices") {
 		t.Error("old session survived password reset")
 	}
-	code, _ = ta.client().login("davi", newPW)
+	code, _ = ta.client().login("derek", newPW)
 	wantCode(t, code, 200, "new password")
-	code, _ = ta.client().login("davi", goodPW)
+	code, _ = ta.client().login("derek", goodPW)
 	wantCode(t, code, 401, "old password")
 
 	// Delete needs the checkbox, then removes the account and its content.
 	code, _ = admin.post(fmt.Sprintf("/admin/users/%d/delete", id))
 	wantCode(t, code, 400, "delete without confirm")
 	admin.post(fmt.Sprintf("/admin/users/%d/delete", id), "confirm", "yes")
-	if n := ta.count("SELECT COUNT(*) FROM users WHERE name = 'davi'") + ta.count("SELECT COUNT(*) FROM threads"); n != 0 {
+	if n := ta.count("SELECT COUNT(*) FROM users WHERE name = 'derek'") + ta.count("SELECT COUNT(*) FROM threads"); n != 0 {
 		t.Error("deleted account or its threads remain")
 	}
 
 	// Admin accounts cannot be deleted or reset through the site.
-	adminID := ta.count("SELECT id FROM users WHERE name = 'chefe'")
+	adminID := ta.count("SELECT id FROM users WHERE name = 'boss'")
 	code, _ = admin.post(fmt.Sprintf("/admin/users/%d/delete", adminID), "confirm", "yes")
 	wantCode(t, code, 404, "delete admin")
 	code, _ = admin.post(fmt.Sprintf("/admin/users/%d/password", adminID))
@@ -564,7 +564,7 @@ func TestAdminManagesUsers(t *testing.T) {
 
 	// Regular users cannot use any of it.
 	other := ta.client()
-	other.register("eva")
+	other.register("eve")
 	code, _ = other.post(fmt.Sprintf("/admin/users/%d/delete", adminID), "confirm", "yes")
 	wantCode(t, code, 404, "member deletes admin")
 }
@@ -866,10 +866,10 @@ func TestLoginLimitPerCircuit(t *testing.T) {
 func TestRegisterLimitPerCircuit(t *testing.T) {
 	ta := newTestApp(t, func(a *app) { a.regLim = newLimiter(time.Minute, 1) })
 	a := ta.clientOn("c1")
-	a.register("ana")
-	code, _ := a.post("/register", "name", "ana2", "password", goodPW, "password2", goodPW)
+	a.register("anna")
+	code, _ := a.post("/register", "name", "anna2", "password", goodPW, "password2", goodPW)
 	wantCode(t, code, 429, "same circuit again")
-	ta.clientOn("c2").register("bruno")
+	ta.clientOn("c2").register("brian")
 }
 
 // Sending "lock" twice (a double click over a slow link) keeps it locked.
@@ -878,7 +878,7 @@ func TestLockIsNotAToggle(t *testing.T) {
 	admin := ta.client()
 	admin.register("admin")
 	ta.exec("UPDATE users SET is_admin = 1 WHERE name = 'admin'")
-	admin.post("/b/geral", "title", "tópico", "body", "oi")
+	admin.post("/b/general", "title", "thread", "body", "hi")
 	for range 2 {
 		admin.post("/admin/threads/1/lock", "locked", "1")
 	}
@@ -895,9 +895,9 @@ func TestLockIsNotAToggle(t *testing.T) {
 func TestSessionExpires(t *testing.T) {
 	ta := newTestApp(t, noLimits)
 	c := ta.client()
-	c.register("rui")
+	c.register("rupert")
 	ta.exec("UPDATE sessions SET expires_at = 0")
-	if _, body := c.get("/"); strings.Contains(body, "rui") {
+	if _, body := c.get("/"); strings.Contains(body, "rupert") {
 		t.Error("expired session works")
 	}
 	if err := maintain(context.Background(), ta.a.writer, now()); err != nil {
@@ -975,10 +975,10 @@ func TestBcrypt2bHashes(t *testing.T) {
 	// $2a$ and $2b$ differ only in how other libraries treated long
 	// passwords; the hash itself is the same.
 	h2b := strings.Replace(string(h), "$2a$", "$2b$", 1)
-	if _, err := ta.a.writer.Exec("INSERT INTO users (name, pass_hash, created_at) VALUES ('velho', ?, 0)", []byte(h2b)); err != nil {
+	if _, err := ta.a.writer.Exec("INSERT INTO users (name, pass_hash, created_at) VALUES ('oldie', ?, 0)", []byte(h2b)); err != nil {
 		t.Fatal(err)
 	}
-	code, _ := ta.client().login("velho", goodPW)
+	code, _ := ta.client().login("oldie", goodPW)
 	wantCode(t, code, 200, "$2b$ login")
 }
 
@@ -1001,9 +1001,9 @@ func TestCircuitReachesLimits(t *testing.T) {
 			circuit, tok, len(body), body))
 	}
 	for _, c := range []struct{ circuit, name, want string }{
-		{"fc00:dead:beef:4dad::0:1", "ana", "HTTP/1.1 303"},
-		{"fc00:dead:beef:4dad::0:2", "bruno", "HTTP/1.1 303"},
-		{"fc00:dead:beef:4dad::0:1", "carla", "HTTP/1.1 429"},
+		{"fc00:dead:beef:4dad::0:1", "anna", "HTTP/1.1 303"},
+		{"fc00:dead:beef:4dad::0:2", "brian", "HTTP/1.1 303"},
+		{"fc00:dead:beef:4dad::0:1", "carol", "HTTP/1.1 429"},
 	} {
 		if res := register(c.circuit, c.name); !strings.HasPrefix(res, c.want) {
 			t.Errorf("%s on %s: want %s, got %.80s", c.name, c.circuit, c.want, res)
@@ -1086,11 +1086,11 @@ func TestOneCircuitCannotLockAccount(t *testing.T) {
 // Choosing a name that is taken must not block the next try.
 func TestRegisterAfterTakenName(t *testing.T) {
 	ta := newTestApp(t, nil)
-	ta.clientOn("c1").register("ana")
+	ta.clientOn("c1").register("anna")
 	c := ta.clientOn("c2")
-	code, _ := c.post("/register", "name", "ana", "password", goodPW, "password2", goodPW)
+	code, _ := c.post("/register", "name", "anna", "password", goodPW, "password2", goodPW)
 	wantCode(t, code, 409, "taken name")
-	c.register("bruna")
+	c.register("brenda")
 }
 
 // A second click on a slow link sends the form again: one thread, one reply,
@@ -1098,16 +1098,16 @@ func TestRegisterAfterTakenName(t *testing.T) {
 func TestRepeatedPost(t *testing.T) {
 	ta := newTestApp(t, noLimits)
 	c := ta.client()
-	c.register("bia")
+	c.register("beth")
 	for range 2 {
-		code, body := c.post("/b/geral", "title", "um tópico", "body", "abre")
-		if code != 200 || !strings.Contains(body, "um tópico") {
+		code, body := c.post("/b/general", "title", "twice sent", "body", "opening")
+		if code != 200 || !strings.Contains(body, "twice sent") {
 			t.Errorf("thread: %d", code)
 		}
 	}
 	for range 2 {
-		code, body := c.post("/t/1", "body", "resposta")
-		if code != 200 || !strings.Contains(body, "resposta") {
+		code, body := c.post("/t/1", "body", "me too")
+		if code != 200 || !strings.Contains(body, "me too") {
 			t.Errorf("reply: %d", code)
 		}
 	}
@@ -1116,11 +1116,11 @@ func TestRepeatedPost(t *testing.T) {
 		t.Errorf("after double clicks: %d threads, %d posts; want 1, 2", nt, np)
 	}
 	other := ta.client()
-	other.register("caio")
-	other.post("/t/1", "body", "resposta")
-	c.post("/b/geral", "title", "outro tópico", "body", "abre")
+	other.register("carl")
+	other.post("/t/1", "body", "me too")
+	c.post("/b/general", "title", "another thread", "body", "opening")
 	ta.exec("UPDATE posts SET created_at = created_at - 120")
-	c.post("/t/1", "body", "resposta")
+	c.post("/t/1", "body", "me too")
 	if nt, np := ta.count(threads), ta.count(posts); nt != 2 || np != 5 {
 		t.Errorf("real posts: %d threads, %d posts; want 2, 5", nt, np)
 	}
@@ -1130,14 +1130,14 @@ func TestRepeatedPost(t *testing.T) {
 // check: that login must not end up with a session.
 func TestResetDuringLogin(t *testing.T) {
 	ta := newTestApp(t, noLimits)
-	ta.client().register("eva")
+	ta.client().register("eve")
 	c := ta.client()
 	c.csrf()
 	for range cap(ta.a.pwSlots) { // hold every slot: the login waits
 		ta.a.pwSlots <- struct{}{}
 	}
 	done := make(chan int, 1)
-	go func() { code, _ := c.login("eva", goodPW); done <- code }()
+	go func() { code, _ := c.login("eve", goodPW); done <- code }()
 	time.Sleep(200 * time.Millisecond) // it has read the old hash by now
 	hash, err := hashPassword("another password")
 	if err != nil {
@@ -1157,7 +1157,7 @@ func TestResetDuringLogin(t *testing.T) {
 
 func TestVisibleText(t *testing.T) {
 	for s, want := range map[string]bool{
-		"abc": true, "olá": true, "日本語": true, "🙂🙂🙂": true, "a\u200bb": true,
+		"abc": true, "café": true, "日本語": true, "🙂🙂🙂": true, "a\u200bb": true,
 		"\u200b\u200b\u200b": false, "\u200b \u200b": false, "\u3164\u3164\u3164": false, "\u2800\u2800\u2800": false,
 	} {
 		if _, ok := cleanText(s, 3, 120); ok != want {
@@ -1175,8 +1175,8 @@ func TestPagePastEnd(t *testing.T) {
 	c := ta.client()
 	c.register("admin")
 	ta.exec("UPDATE users SET is_admin = 1")
-	c.post("/b/geral", "title", "tópico", "body", "oi")
-	for _, p := range []string{"/b/geral", "/t/1", "/admin"} {
+	c.post("/b/general", "title", "thread", "body", "hi")
+	for _, p := range []string{"/b/general", "/t/1", "/admin"} {
 		code, _ := c.get(p + "?p=1")
 		wantCode(t, code, 200, p+" first page")
 		for _, n := range []string{"2", "9223372036854775807"} {

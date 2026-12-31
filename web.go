@@ -74,7 +74,7 @@ func loadConfig() config {
 	return config{
 		addr:         env("FORUM_ADDR", ":8080"),
 		dbPath:       env("FORUM_DB", "/data/forum.db"),
-		title:        env("FORUM_TITLE", "Fórum"),
+		title:        env("FORUM_TITLE", "Forum"),
 		regOpen:      env("FORUM_REGISTRATION_OPEN", "true") == "true",
 		postCooldown: time.Duration(envInt("FORUM_POST_COOLDOWN", 15)) * time.Second,
 		postBurst:    envInt("FORUM_POST_BURST", 5),
@@ -172,7 +172,7 @@ func pageLinks(page, pages int64) []int64 {
 func parsePages() (map[string]*template.Template, error) {
 	funcs := template.FuncMap{
 		"date":      fmtDate,
-		"month":     func(ts int64) string { return time.Unix(ts, 0).UTC().Format("01/2006") },
+		"month":     func(ts int64) string { return time.Unix(ts, 0).UTC().Format("2006-01") },
 		"pageLinks": pageLinks,
 		"css":       func() template.CSS { return template.CSS(css) }, // #nosec G203 -- our own embedded file
 	}
@@ -353,11 +353,11 @@ func (a *app) done(w http.ResponseWriter, r *http.Request, msg string) {
 }
 
 func (a *app) notFound(w http.ResponseWriter, r *http.Request) {
-	a.fail(w, r, http.StatusNotFound, "Página não encontrada.")
+	a.fail(w, r, http.StatusNotFound, "Page not found.")
 }
 
 func (a *app) busy(w http.ResponseWriter, r *http.Request) {
-	a.fail(w, r, http.StatusTooManyRequests, "Servidor ocupado. Tente de novo em alguns segundos.")
+	a.fail(w, r, http.StatusTooManyRequests, "Server busy. Try again in a few seconds.")
 }
 
 // serverError logs the details and shows a bare 500.
@@ -367,11 +367,11 @@ func (a *app) serverError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		log.Printf("timeout: %s %q", r.Method, r.URL.Path) // #nosec G706 -- %q escapes newlines, so a path cannot forge log lines
-		http.Error(w, "tempo esgotado", http.StatusServiceUnavailable)
+		http.Error(w, "timed out", http.StatusServiceUnavailable)
 		return
 	}
 	log.Printf("error: %s %q: %v", r.Method, r.URL.Path, err) // #nosec G706 -- %q escapes newlines, so a path cannot forge log lines
-	http.Error(w, "erro interno", http.StatusInternalServerError)
+	http.Error(w, "internal error", http.StatusInternalServerError)
 }
 
 func redirect(w http.ResponseWriter, r *http.Request, to string) {
@@ -624,7 +624,7 @@ func (a *app) board(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if b == nil {
-		a.fail(w, r, http.StatusNotFound, "Seção não encontrada.")
+		a.fail(w, r, http.StatusNotFound, "Section not found.")
 		return
 	}
 	threads, total, err := listThreads(r.Context(), a.readers, b.ID, userID(r), page)
@@ -683,7 +683,7 @@ func (a *app) thread(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	if v.Thread == nil || v.Board == nil {
-		a.fail(w, r, http.StatusNotFound, "Tópico não encontrado.")
+		a.fail(w, r, http.StatusNotFound, "Thread not found.")
 		return
 	}
 	v.Pages = pageCount(total)
@@ -711,7 +711,7 @@ func (a *app) cooldown(w http.ResponseWriter, r *http.Request, u *User) bool {
 	}
 	secs := (wait + time.Second - 1) / time.Second // round up
 	a.fail(w, r, http.StatusTooManyRequests,
-		fmt.Sprintf("Muitas mensagens seguidas. Aguarde %d segundos para postar de novo.", secs))
+		fmt.Sprintf("Too many posts in a row. Wait %d seconds before posting again.", secs))
 	return false
 }
 
@@ -727,24 +727,24 @@ func (a *app) newThread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if b == nil {
-		a.fail(w, r, http.StatusNotFound, "Seção não encontrada.")
+		a.fail(w, r, http.StatusNotFound, "Section not found.")
 		return
 	}
 	title, ok1 := cleanText(r.PostForm.Get("title"), 3, 120)
 	body, ok2 := cleanText(r.PostForm.Get("body"), 1, 20000)
 	if !ok1 || !ok2 {
-		a.fail(w, r, http.StatusBadRequest, "Título deve ter de 3 a 120 caracteres e a mensagem de 1 a 20000.")
+		a.fail(w, r, http.StatusBadRequest, "The title must have 3 to 120 characters and the message 1 to 20000.")
 		return
 	}
 	question, options := r.PostForm.Get("question"), r.PostForm.Get("options")
 	poll, ok := parsePoll(question, options)
 	if !ok {
-		a.fail(w, r, http.StatusBadRequest, "A enquete precisa de uma pergunta (até 200 caracteres) e de 2 a 10 opções, uma por linha (até 100 cada).")
+		a.fail(w, r, http.StatusBadRequest, "A poll needs a question (up to 200 characters) and 2 to 10 options, one per line (up to 100 each).")
 		return
 	}
 	if isPreview(r) {
 		a.showCompose(w, r, compose{
-			Heading: "Novo tópico em " + b.Name, Action: "/b/" + b.Slug, Back: "/b/" + b.Slug, Submit: "Publicar",
+			Heading: "New thread in " + b.Name, Action: "/b/" + b.Slug, Back: "/b/" + b.Slug, Submit: "Publish",
 			HasTitle: true, HasPoll: true, Title: title, Body: body, Question: question, Options: options, Poll: poll,
 		})
 		return
@@ -772,7 +772,7 @@ func (a *app) reply(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	if t == nil {
-		a.fail(w, r, http.StatusNotFound, "Tópico não encontrado.")
+		a.fail(w, r, http.StatusNotFound, "Thread not found.")
 		return
 	}
 	if t.Locked {
@@ -782,13 +782,13 @@ func (a *app) reply(w http.ResponseWriter, r *http.Request, id int64) {
 			return
 		}
 		if !ok {
-			a.fail(w, r, http.StatusForbidden, "Este tópico está trancado.")
+			a.fail(w, r, http.StatusForbidden, "This thread is locked.")
 			return
 		}
 	}
 	body, ok := cleanText(r.PostForm.Get("body"), 1, 20000)
 	if !ok {
-		a.fail(w, r, http.StatusBadRequest, "A mensagem deve ter de 1 a 20000 caracteres.")
+		a.fail(w, r, http.StatusBadRequest, "The message must have 1 to 20000 characters.")
 		return
 	}
 	if isPreview(r) {
@@ -812,7 +812,7 @@ func (a *app) reply(w http.ResponseWriter, r *http.Request, id int64) {
 
 func (a *app) registerForm(w http.ResponseWriter, r *http.Request) {
 	if !a.cfg.regOpen {
-		a.fail(w, r, http.StatusForbidden, "Cadastros estão fechados.")
+		a.fail(w, r, http.StatusForbidden, "Sign-ups are closed.")
 		return
 	}
 	a.render(w, r, http.StatusOK, "register", view{})
@@ -820,21 +820,21 @@ func (a *app) registerForm(w http.ResponseWriter, r *http.Request) {
 
 func (a *app) register(w http.ResponseWriter, r *http.Request) {
 	if !a.cfg.regOpen {
-		a.fail(w, r, http.StatusForbidden, "Cadastros estão fechados.")
+		a.fail(w, r, http.StatusForbidden, "Sign-ups are closed.")
 		return
 	}
 	name := strings.TrimSpace(r.PostForm.Get("name"))
 	pw := r.PostForm.Get("password")
 	if !validName(name) {
-		a.fail(w, r, http.StatusBadRequest, "Nome deve ter de 3 a 24 caracteres: letras, números, _ ou -.")
+		a.fail(w, r, http.StatusBadRequest, "The name must have 3 to 24 characters: letters, digits, _ or -.")
 		return
 	}
 	if !validPassword(pw) {
-		a.fail(w, r, http.StatusBadRequest, "Senha deve ter de 10 a 72 bytes.")
+		a.fail(w, r, http.StatusBadRequest, "The password must have 10 to 72 bytes.")
 		return
 	}
 	if pw != r.PostForm.Get("password2") {
-		a.fail(w, r, http.StatusBadRequest, "As senhas não conferem.")
+		a.fail(w, r, http.StatusBadRequest, "The passwords do not match.")
 		return
 	}
 	// Per circuit first, so one visitor never spends the site-wide allowance.
@@ -843,7 +843,7 @@ func (a *app) register(w http.ResponseWriter, r *http.Request) {
 		c = "local"
 	}
 	if !a.regLim.allow(c) || !a.regAllLim.allow("all") {
-		a.fail(w, r, http.StatusTooManyRequests, "Muitos cadastros agora. Aguarde um minuto e tente de novo.")
+		a.fail(w, r, http.StatusTooManyRequests, "Too many sign-ups right now. Wait a minute and try again.")
 		return
 	}
 	var (
@@ -860,7 +860,7 @@ func (a *app) register(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := createUser(r.Context(), a.writer, name, hash, false)
 	if isUniqueViolation(err) {
-		a.fail(w, r, http.StatusConflict, "Esse nome já está em uso.")
+		a.fail(w, r, http.StatusConflict, "That name is already taken.")
 		return
 	}
 	if err == nil {
@@ -878,7 +878,7 @@ func (a *app) loginForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) login(w http.ResponseWriter, r *http.Request) {
-	bad := func() { a.fail(w, r, http.StatusUnauthorized, "Nome ou senha incorretos.") }
+	bad := func() { a.fail(w, r, http.StatusUnauthorized, "Wrong name or password.") }
 	name := strings.TrimSpace(r.PostForm.Get("name"))
 	pw := r.PostForm.Get("password")
 	// No account can have any other name; checking first also keeps the
@@ -893,7 +893,7 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 		key = nameKey
 	}
 	if !a.loginLim.allow(key) {
-		a.fail(w, r, http.StatusTooManyRequests, "Muitas tentativas. Aguarde alguns segundos.")
+		a.fail(w, r, http.StatusTooManyRequests, "Too many tries. Wait a few seconds.")
 		return
 	}
 	if !validPassword(pw) {
@@ -903,7 +903,7 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 	// Taken before the hash, not after a failure: parallel guesses cannot
 	// all pass a check that has not counted the others yet.
 	if !a.loginNameLim.allow(nameKey) {
-		a.fail(w, r, http.StatusTooManyRequests, "Muitas senhas erradas para esta conta. Aguarde alguns segundos.")
+		a.fail(w, r, http.StatusTooManyRequests, "Too many wrong passwords for this account. Wait a few seconds.")
 		return
 	}
 	id, hash, banned, found, err := loginRow(r.Context(), a.readers, name)
@@ -980,13 +980,13 @@ func (a *app) adminCreateBoard(w http.ResponseWriter, r *http.Request) {
 	slug := strings.TrimSpace(r.PostForm.Get("slug"))
 	name, desc, category, ok := boardFields(r)
 	if !validSlug(slug) || !ok {
-		a.fail(w, r, http.StatusBadRequest, "Slug: a-z, 0-9 e -, até 32. Nome até 60. Descrição até 200. Categoria até 60.")
+		a.fail(w, r, http.StatusBadRequest, "Slug: a-z, 0-9 and -, up to 32. Name up to 60. Description up to 200. Category up to 60.")
 		return
 	}
 	err := createBoard(r.Context(), a.writer, slug, name, desc, category)
 	switch {
 	case isUniqueViolation(err):
-		a.fail(w, r, http.StatusConflict, "Já existe uma seção com esse slug.")
+		a.fail(w, r, http.StatusConflict, "A section with that slug already exists.")
 	case err != nil:
 		a.serverError(w, r, err)
 	default:
@@ -996,7 +996,7 @@ func (a *app) adminCreateBoard(w http.ResponseWriter, r *http.Request) {
 
 func (a *app) adminDeleteBoard(w http.ResponseWriter, r *http.Request, id int64) {
 	if r.PostForm.Get("confirm") != "yes" {
-		a.fail(w, r, http.StatusBadRequest, "Marque a confirmação para apagar a seção.")
+		a.fail(w, r, http.StatusBadRequest, "Tick the confirmation to delete the section.")
 		return
 	}
 	if err := deleteBoard(r.Context(), a.writer, id); err != nil {
@@ -1013,11 +1013,11 @@ func (a *app) adminDeletePost(w http.ResponseWriter, r *http.Request, id int64) 
 	threadID, gone, found, err := deletePost(r.Context(), a.writer, id, r.PostForm.Get("confirm") == "yes")
 	switch {
 	case errors.Is(err, errWholeThread):
-		a.fail(w, r, http.StatusBadRequest, "Marque a confirmação para apagar o tópico inteiro, com todas as respostas.")
+		a.fail(w, r, http.StatusBadRequest, "Tick the confirmation to delete the whole thread, with every reply.")
 	case err != nil:
 		a.serverError(w, r, err)
 	case !found:
-		a.fail(w, r, http.StatusNotFound, "Post não encontrado.")
+		a.fail(w, r, http.StatusNotFound, "Post not found.")
 	case gone:
 		redirect(w, r, "/")
 	default:
@@ -1074,9 +1074,9 @@ func (a *app) adminBan(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		a.serverError(w, r, err)
 	case !found:
-		a.fail(w, r, http.StatusNotFound, "Usuário não encontrado (ou é admin).")
+		a.fail(w, r, http.StatusNotFound, "User not found (or is an admin).")
 	default:
-		a.done(w, r, fmt.Sprintf("Usuário %s banido.", name))
+		a.done(w, r, fmt.Sprintf("User %s banned.", name))
 	}
 }
 
@@ -1109,15 +1109,15 @@ func (a *app) adminResetPassword(w http.ResponseWriter, r *http.Request, id int6
 	case err != nil:
 		a.serverError(w, r, err)
 	case name == "":
-		a.fail(w, r, http.StatusNotFound, "Usuário não encontrado (ou é admin).")
+		a.fail(w, r, http.StatusNotFound, "User not found (or is an admin).")
 	default:
-		a.done(w, r, fmt.Sprintf("Nova senha de %s: %s (anote agora: ela não aparece de novo)", name, pw))
+		a.done(w, r, fmt.Sprintf("New password for %s: %s (write it down now: it is not shown again)", name, pw))
 	}
 }
 
 func (a *app) adminDeleteUser(w http.ResponseWriter, r *http.Request, id int64) {
 	if r.PostForm.Get("confirm") != "yes" {
-		a.fail(w, r, http.StatusBadRequest, "Marque a confirmação para apagar a conta.")
+		a.fail(w, r, http.StatusBadRequest, "Tick the confirmation to delete the account.")
 		return
 	}
 	found, err := deleteUser(r.Context(), a.writer, id)
@@ -1125,7 +1125,7 @@ func (a *app) adminDeleteUser(w http.ResponseWriter, r *http.Request, id int64) 
 	case err != nil:
 		a.serverError(w, r, err)
 	case !found:
-		a.fail(w, r, http.StatusNotFound, "Usuário não encontrado (ou é admin).")
+		a.fail(w, r, http.StatusNotFound, "User not found (or is an admin).")
 	default:
 		redirect(w, r, "/admin")
 	}
