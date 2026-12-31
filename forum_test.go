@@ -66,6 +66,7 @@ func noLimits(a *app) {
 	a.regAllLim = newLimiter(0, 1)
 	a.loginLim = newLimiter(0, 1)
 	a.loginNameLim = newLimiter(0, 1)
+	a.pageLim = newLimiter(0, 1)
 }
 
 func (ta *testApp) exec(q string) {
