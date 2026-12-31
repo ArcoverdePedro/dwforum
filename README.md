@@ -239,12 +239,25 @@ If the server had a deploy key, delete it in *Settings → Deploy keys* (not `dw
 | `dwforum_tor-data` | **private key of the .onion** | the forum's address changes forever |
 | `dwforum_forum-data` | database (`forum.db`) and `backup-1.db` … `backup-7.db` (one copy per weekday, made by the timer) | you lose users and posts |
 
-Copy both off the server now and then (encrypted). The daily copies cover the last 7 days: they protect against database corruption and against a moderation mistake noticed late, but not against losing the disk.
+Copy both off the server now and then. The daily copies cover the last 7 days: they protect against database corruption and against a moderation mistake noticed late, but not against losing the disk. They also keep deleted posts for up to 7 days.
+
+Whoever gets the key can put up a copy of the forum at the same address, so the file is encrypted before it touches the disk (`gpg` asks for a passphrase; keep it somewhere else):
 
 ```sh
-sudo docker run --rm -v dwforum_tor-data:/t -v dwforum_forum-data:/f -v "$PWD":/out alpine \
-  sh -c 'tar czf /out/dwforum-backup.tgz /t /f/backup-*.db'
+sudo docker run --rm --network none -v dwforum_tor-data:/t:ro -v dwforum_forum-data:/f:ro alpine \
+  sh -c 'tar cz /t /f/backup-*.db' | gpg --symmetric --cipher-algo AES256 -o dwforum-backup.tgz.gpg
 ```
+
+To restore, on a server with the forum installed (this replaces its key and its database):
+
+```sh
+cd /opt/dwforum && sudo docker compose stop
+gpg -d dwforum-backup.tgz.gpg | sudo docker run --rm -i --network none -v dwforum_tor-data:/t -v dwforum_forum-data:/f alpine \
+  sh -c 'tar xz -C / && cp -p "$(ls -t /f/backup-*.db | head -n 1)" /f/forum.db && rm -f /f/forum.db-wal /f/forum.db-shm'
+sudo docker compose up -d
+```
+
+Try the restore once, on another machine: a backup never restored is only a hope. Do not leave both running, or they compete for the address.
 
 ## Configuration (`.env`)
 
