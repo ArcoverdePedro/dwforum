@@ -173,7 +173,7 @@ Full tests, the same on every PR, on `dev` and on `main` (`.github/workflows/tes
 - `check`: `scripts/check.sh` (external URLs, files forbidden in git, `shellcheck`, `gofmt`, `go vet`, `go test -race`, `golangci-lint` with `gosec`; the pre-commit hook runs the same script);
 - `audit`: `govulncheck` (known vulnerabilities that the code actually calls) and the CI's own configuration: schemas and `zizmor` (actions without a pinned SHA, script injection, excessive permissions);
 - `gitleaks`: secrets in the new commits of each PR and push; in the whole history in the daily test of `dev`;
-- `stack`: `scripts/stack-test.sh`, which builds both images from scratch, starts the stack, checks that `forum` and `tor` become healthy, does what a visitor does (sign-up, thread, reply), tests backup + restore, checking that the account and the posts came back, and runs the server's `deploy/update.sh`;
+- `stack`: `scripts/stack-test.sh`, which builds both images from scratch, starts the stack, checks that `forum` and `tor` become healthy, does what a visitor does (sign-up, thread, reply), tests backup + restore (the encrypted one too), checking that the account, the posts and the address came back, and runs the server's `deploy/update.sh`;
 - `trivy (forum)` / `trivy (tor)`: fixable HIGH/CRITICAL vulnerabilities in the images that `stack` built (nothing goes to a registry).
 
 Besides these, GitHub's CodeQL analyzes the Go code and the workflows; its alerts show up in the *Security* tab and do not hold merges.
@@ -242,7 +242,7 @@ If the server had a deploy key, delete it in *Settings → Deploy keys* (not `dw
 | `dwforum_tor-data` | **private key of the .onion** | the forum's address changes forever |
 | `dwforum_forum-data` | database (`forum.db`) and `backup-1.db` … `backup-7.db` (one copy per weekday, made by the timer) | you lose users and posts |
 
-Copy both off the server now and then. The daily copies cover the last 7 days: they protect against database corruption and against a moderation mistake noticed late, but not against losing the disk. They also keep deleted posts for up to 7 days.
+Copy both off the server now and then. The daily copies cover the last 7 days: they protect against database corruption and against a moderation mistake noticed late, but not against losing the disk ([a copy off the server](#a-copy-off-the-server-every-day) does). They also keep deleted posts for up to 7 days.
 
 Whoever gets the key can put up a copy of the forum at the same address, so the file is encrypted before it touches the disk (`gpg` asks for a passphrase; keep it somewhere else):
 
@@ -258,6 +258,45 @@ cd /opt/dwforum && sudo docker compose stop
 gpg -d dwforum-backup.tgz.gpg | sudo docker run --rm -i --network none -v dwforum_tor-data:/t -v dwforum_forum-data:/f alpine \
   sh -c 'tar xz -C / && cp -p "$(ls -t /f/backup-*.db | head -n 1)" /f/forum.db && rm -f /f/forum.db-wal /f/forum.db-shm'
 sudo docker compose up -d
+```
+
+### A copy off the server, every day
+
+The server encrypts each day's copy to a **public** key and another machine of yours fetches it through Tor. The private key never touches the server, and the server has no password or access to that machine: whoever breaks into it cannot read the copies already made, nor delete the ones already fetched.
+
+On the other machine, make the key pair (it asks for a passphrase) and keep **two copies** of the private one, in different places. Without it, the backups are useless:
+
+```sh
+gpg --quick-gen-key dwforum-backup default default never
+gpg --armor --export dwforum-backup > dwforum-backup.asc                   # public: goes to the server
+gpg --armor --export-secret-keys dwforum-backup > dwforum-backup-PRIVATE.asc   # never on the server
+```
+
+Copy `dwforum-backup.asc` to `/etc/dwforum-backup.asc` on the server. There, with the forum running (`YOUR_LOGIN` is the one you use for SSH; `gpg` comes from `sudo apt install gnupg`):
+
+```sh
+sudo install -d -g YOUR_LOGIN -m 2750 /var/backups/dwforum     # you may read it, only root writes
+sudo /opt/dwforum/deploy/backup-offsite.sh /etc/dwforum-backup.asc /var/backups/dwforum
+
+# From then on, every day after the timer's update:
+sudo mkdir -p /etc/systemd/system/forum-update.service.d
+printf '[Service]\nExecStartPost=/opt/dwforum/deploy/backup-offsite.sh /etc/dwforum-backup.asc /var/backups/dwforum\n' |
+  sudo tee /etc/systemd/system/forum-update.service.d/offsite.conf
+sudo systemctl daemon-reload
+```
+
+The other machine fetches the files, **always through Tor**, or the server records its address (with `tor` and `torsocks` installed; put it in that machine's `cron`):
+
+```sh
+torsocks scp -p 'YOUR_LOGIN@SERVER:/var/backups/dwforum/*.gpg' ~/dwforum-backups/
+```
+
+There is one file per weekday, so a new one replaces last week's. They hold the `.onion` key and the newest daily copy of the database, deleted posts included: decide how long you keep older ones, and delete them after that. If a day fails, `systemctl --failed` on the server shows it; check now and then that new files arrive.
+
+To restore one, turn it on your machine into a file with a passphrase, copy that to the server and follow the restore above. The private key stays where it is:
+
+```sh
+gpg -d dwforum-N.tgz.gpg | gpg --symmetric --cipher-algo AES256 -o dwforum-backup.tgz.gpg
 ```
 
 Try the restore once, on another machine: a backup never restored is only a hope. Do not leave both running, or they compete for the address.
