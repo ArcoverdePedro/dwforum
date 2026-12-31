@@ -122,7 +122,10 @@ type app struct {
 	// lets one circuit try: otherwise one visitor could keep it empty and
 	// lock the account's owner out for good.
 	loginNameLim *limiter
-	postLim      *limiter
+	// Codes of the two-step login per account, taken only once the password
+	// is right.
+	totpLim *limiter
+	postLim *limiter
 	// Bytes of text per account: the 5 longest posts at once, 2 MB a day.
 	// postLim alone would let one account write almost 1 GB a day.
 	textLim *limiter
@@ -179,6 +182,7 @@ func newApp(cfg config) (*app, error) {
 		regAllLim:    newLimiter(10*time.Second, 30),
 		loginLim:     newLimiter(2*time.Second, 1),
 		loginNameLim: newLimiter(time.Second, 30),
+		totpLim:      newLimiter(30*time.Second, 5),
 		postLim:      newLimiter(cfg.postCooldown, cfg.postBurst),
 		textLim:      newLimiter(24*time.Hour/(2<<20), 400<<10),
 		actLim:       newLimiter(time.Second, 20),
@@ -224,7 +228,7 @@ func parsePages() (map[string]*template.Template, error) {
 	}
 	pages := map[string]*template.Template{}
 	for _, n := range []string{"index", "board", "thread", "login", "register", "admin", "error",
-		"adminboard", "recent", "search", "profile", "account", "notices", "compose", "report", "reports"} {
+		"adminboard", "recent", "search", "profile", "account", "notices", "compose", "report", "reports", "totp"} {
 		b, err := base.Clone()
 		if err != nil {
 			return nil, err
@@ -274,6 +278,9 @@ type view struct {
 	Query  string
 	Total  int64
 	Capped bool // there are more than Total
+	// Two-step login: the new secret, alone and as an address for the app.
+	TOTPSecret string
+	TOTPURI    string
 }
 
 type totals struct{ Threads, Posts, Users int64 }
@@ -378,7 +385,7 @@ func (a *app) render(w http.ResponseWriter, r *http.Request, status int, page st
 }
 
 // neverStored are the pages that "back" must not show after logging out.
-var neverStored = []string{"admin", "adminboard", "reports", "notices", "account"}
+var neverStored = []string{"admin", "adminboard", "reports", "notices", "account", "totp"}
 
 // gzipPool reuses compressors: each one holds a few hundred KB of tables.
 var gzipPool = sync.Pool{New: func() any { return gzip.NewWriter(nil) }}
@@ -595,6 +602,9 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /logout", a.logout)
 
 	admin := func(p string, h http.HandlerFunc) { mux.HandleFunc(p, a.requireAdmin(h)) }
+	admin("GET /account/totp", a.totpForm)
+	admin("POST /account/totp", a.totpOn)
+	admin("POST /account/totp/off", a.totpOffForm)
 	admin("GET /admin", a.adminPage)
 	admin("POST /admin/boards", a.adminCreateBoard)
 	admin("POST /admin/boards/{id}/delete", a.withID(a.adminDeleteBoard))
@@ -1028,7 +1038,7 @@ func (a *app) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err == nil {
-		_, err = a.startSession(w, r, id, hash)
+		_, err = a.startSession(w, r, id, hash, "")
 	}
 	if err != nil {
 		a.serverError(w, r, err)
@@ -1042,7 +1052,7 @@ func (a *app) loginForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) login(w http.ResponseWriter, r *http.Request) {
-	bad := func() { a.fail(w, r, http.StatusUnauthorized, "Wrong name or password.") }
+	bad := func() { a.fail(w, r, http.StatusUnauthorized, "Wrong name, password or code.") }
 	name := strings.TrimSpace(r.PostForm.Get("name"))
 	pw := r.PostForm.Get("password")
 	// No account can have any other name; checking first also keeps the
@@ -1070,7 +1080,7 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, http.StatusTooManyRequests, "Too many wrong passwords for this account. Wait a few seconds.")
 		return
 	}
-	id, hash, banned, found, err := loginRow(r.Context(), a.readers, name)
+	row, err := loginRow(r.Context(), a.readers, name)
 	if err != nil {
 		a.serverError(w, r, err)
 		return
@@ -1079,29 +1089,38 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 	// response timing does not reveal registered names.
 	ok := false
 	if err := a.bcrypt(r.Context(), func() {
-		if !found {
+		if row == nil {
 			verifyPassword(pw, a.dummyHash)
 			return
 		}
-		ok = verifyPassword(pw, hash) && !banned
+		ok = verifyPassword(pw, row.hash) && !row.banned
 	}); err != nil {
 		a.busy(w, r)
 		return
+	}
+	// The code only after the password, and with the same answer: nothing tells
+	// that the password was right.
+	if ok && row.totp != "" {
+		if ok, err = a.useCode(r.Context(), row, r.PostForm.Get("code")); err != nil {
+			a.serverError(w, r, err)
+			return
+		}
 	}
 	if !ok {
 		bad()
 		return
 	}
-	ok, err = a.startSession(w, r, id, hash)
+	ok, err = a.startSession(w, r, row.id, row.hash, row.totp)
 	if err != nil {
 		a.serverError(w, r, err)
 		return
 	}
 	if !ok {
-		bad() // the password was changed while this one was being checked
+		bad() // the password or the code's secret changed in the meantime
 		return
 	}
 	a.loginNameLim.reset(nameKey)
+	a.totpLim.reset(strconv.FormatInt(row.id, 10))
 	redirect(w, r, "/")
 }
 

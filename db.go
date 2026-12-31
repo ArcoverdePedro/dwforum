@@ -69,6 +69,9 @@ var newColumns = []struct{ table, name, add string }{
 	// the whole forum would show as new after the update.
 	{"users", "read_up_to", `ALTER TABLE users ADD COLUMN read_up_to INTEGER NOT NULL DEFAULT 0;
 		UPDATE users SET read_up_to = (SELECT COALESCE(MAX(id), 0) FROM posts)`},
+	// Two-step login of admins (totp.go); an earlier version ignores it.
+	{"users", "totp_secret", `ALTER TABLE users ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''`},
+	{"users", "totp_last", `ALTER TABLE users ADD COLUMN totp_last INTEGER NOT NULL DEFAULT 0`},
 	{"boards", "category", `ALTER TABLE boards ADD COLUMN category TEXT NOT NULL DEFAULT ''`},
 	{"threads", "pinned", `ALTER TABLE threads ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`},
 	{"posts", "edited_at", `ALTER TABLE posts ADD COLUMN edited_at INTEGER NOT NULL DEFAULT 0`},
@@ -436,13 +439,14 @@ func sessionUser(ctx context.Context, db dbtx, tokenHash []byte, now int64) (*Us
 	return &u, nil
 }
 
-// createSession logs the user in, but only while passHash, the hash their
-// password was checked against, is still the account's: a password reset
-// during the slow bcrypt check must win. created is false when it changed.
-func createSession(ctx context.Context, db dbtx, tokenHash []byte, userID int64, passHash []byte, expiresAt int64) (created bool, err error) {
+// createSession logs the user in, but only while passHash and totp, the hash
+// and the secret their login was checked against, are still the account's: a
+// password reset, or two-step login turned on, during the slow bcrypt check
+// must win. created is false when one changed.
+func createSession(ctx context.Context, db dbtx, tokenHash []byte, userID int64, passHash []byte, totp string, expiresAt int64) (created bool, err error) {
 	res, err := db.ExecContext(ctx, `INSERT INTO sessions (token_hash, user_id, expires_at)
-		SELECT ?, id, ? FROM users WHERE id = ? AND CAST(pass_hash AS BLOB) = ?`,
-		tokenHash, expiresAt, userID, passHash)
+		SELECT ?, id, ? FROM users WHERE id = ? AND CAST(pass_hash AS BLOB) = ? AND totp_secret = ?`,
+		tokenHash, expiresAt, userID, passHash, totp)
 	if err != nil {
 		return false, err
 	}
@@ -455,13 +459,24 @@ func deleteSession(ctx context.Context, db dbtx, tokenHash []byte) error {
 	return err
 }
 
-// loginRow returns the id, bcrypt hash and banned flag for a login name,
-// case-insensitive; found is false if there is no such account.
-func loginRow(ctx context.Context, db dbtx, name string) (id int64, hash []byte, banned, found bool, err error) {
-	err = db.QueryRowContext(ctx, `SELECT id, pass_hash, banned FROM users WHERE name = ?`, name).
-		Scan(&id, &hash, &banned)
-	found, err = noRows(err)
-	return id, hash, banned, found, err
+// credentials are what a login is checked against.
+type credentials struct {
+	id     int64
+	hash   []byte // bcrypt
+	banned bool
+	totp   string // secret of the two-step login; "" when off
+}
+
+// loginRow returns the credentials for a login name, case-insensitive; nil
+// if there is no such account.
+func loginRow(ctx context.Context, db dbtx, name string) (*credentials, error) {
+	var c credentials
+	err := db.QueryRowContext(ctx, `SELECT id, pass_hash, banned, totp_secret FROM users WHERE name = ?`, name).
+		Scan(&c.id, &c.hash, &c.banned, &c.totp)
+	if found, err := noRows(err); !found {
+		return nil, err
+	}
+	return &c, nil
 }
 
 // adminFlag says whether the account is an admin; found is false if no

@@ -189,11 +189,11 @@ func (a *app) withUser(next http.Handler) http.Handler {
 }
 
 // startSession creates a session and sets its cookie. It returns false if
-// the password is no longer the one passHash was made from.
-func (a *app) startSession(w http.ResponseWriter, r *http.Request, userID int64, passHash []byte) (bool, error) {
+// the password or the two-step login's secret is no longer the one given.
+func (a *app) startSession(w http.ResponseWriter, r *http.Request, userID int64, passHash []byte, totp string) (bool, error) {
 	tok := randToken()
 	expires := time.Now().Add(sessionTTL).Unix()
-	created, err := createSession(r.Context(), a.writer, hashToken(tok), userID, passHash, expires)
+	created, err := createSession(r.Context(), a.writer, hashToken(tok), userID, passHash, totp, expires)
 	if created {
 		setCookie(w, "sid", tok, int(sessionTTL.Seconds()))
 	}

@@ -183,11 +183,39 @@ func changePassword(ctx context.Context, db *sql.DB, id int64, old, hash []byte)
 	return changed, err
 }
 
-// savePassword asks for the current password: someone at a browser left
-// logged in cannot take the account over.
+// passwordAgain checks the password typed again in "current", with the same
+// count of wrong ones as the login: someone at a browser left logged in
+// cannot take the account over. It returns nil when it has answered the
+// request, through bad if the password is wrong.
+func (a *app) passwordAgain(w http.ResponseWriter, r *http.Request, bad func()) *credentials {
+	name, pw := currentUser(r).Name, r.PostForm.Get("current")
+	if !validPassword(pw) {
+		bad()
+		return nil
+	}
+	if !a.loginNameLim.allow(strings.ToLower(name)) {
+		a.fail(w, r, http.StatusTooManyRequests, "Too many wrong passwords for this account. Wait a few seconds.")
+		return nil
+	}
+	c, err := loginRow(r.Context(), a.readers, name)
+	if err != nil {
+		a.serverError(w, r, err)
+		return nil
+	}
+	ok := false
+	if err := a.bcrypt(r.Context(), func() { ok = c != nil && verifyPassword(pw, c.hash) }); err != nil {
+		a.busy(w, r)
+		return nil
+	}
+	if !ok {
+		bad()
+		return nil
+	}
+	return c
+}
+
 func (a *app) savePassword(w http.ResponseWriter, r *http.Request) {
-	u := currentUser(r)
-	old, pw := r.PostForm.Get("current"), r.PostForm.Get("password")
+	pw := r.PostForm.Get("password")
 	if !validPassword(pw) {
 		a.fail(w, r, http.StatusBadRequest, "The password must have 10 to 72 bytes.")
 		return
@@ -197,31 +225,15 @@ func (a *app) savePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bad := func() { a.fail(w, r, http.StatusForbidden, "The current password is wrong.") }
-	if !validPassword(old) {
-		bad()
-		return
-	}
-	// The same count of wrong passwords as the login.
-	key := strings.ToLower(u.Name)
-	if !a.loginNameLim.allow(key) {
-		a.fail(w, r, http.StatusTooManyRequests, "Too many wrong passwords for this account. Wait a few seconds.")
-		return
-	}
-	id, oldHash, _, found, err := loginRow(r.Context(), a.readers, u.Name)
-	if err != nil {
-		a.serverError(w, r, err)
+	c := a.passwordAgain(w, r, bad)
+	if c == nil {
 		return
 	}
 	var (
-		ok   bool
 		hash []byte
 		herr error
 	)
-	if err := a.bcrypt(r.Context(), func() {
-		if ok = found && verifyPassword(old, oldHash); ok {
-			hash, herr = hashPassword(pw)
-		}
-	}); err != nil {
+	if err := a.bcrypt(r.Context(), func() { hash, herr = hashPassword(pw) }); err != nil {
 		a.busy(w, r)
 		return
 	}
@@ -229,14 +241,10 @@ func (a *app) savePassword(w http.ResponseWriter, r *http.Request) {
 		a.serverError(w, r, herr)
 		return
 	}
-	if !ok {
-		bad()
-		return
-	}
-	ok, err = changePassword(r.Context(), a.writer, id, oldHash, hash)
+	ok, err := changePassword(r.Context(), a.writer, c.id, c.hash, hash)
 	if err == nil && ok {
-		a.loginNameLim.reset(key)
-		_, err = a.startSession(w, r, id, hash)
+		a.loginNameLim.reset(strings.ToLower(currentUser(r).Name))
+		_, err = a.startSession(w, r, c.id, hash, c.totp)
 	}
 	switch {
 	case err != nil:
