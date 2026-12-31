@@ -3,7 +3,7 @@
 <h1>Notices</h1>
 {{if .Found}}
 {{if .User.Notices}}
-<form method="post" action="/notices">
+<form method="post" action="/notices" class="bar">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <button class="small">mark all as seen</button>
 </form>

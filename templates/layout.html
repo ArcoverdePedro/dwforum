@@ -11,20 +11,20 @@
 <header class="top">
   <a class="brand" href="/">{{.Site}}</a>
   <nav>
-    <a href="/recent">recent</a>
-    <a href="/search">search</a>
+    <a href="/recent"{{.Here "/recent"}}>recent</a>
+    <a href="/search"{{.Here "/search"}}>search</a>
     {{with .User}}
-      <a href="/notices">notices{{if .Notices}} <span class="new">{{.Notices}}</span>{{end}}</a>
-      {{if or .IsAdmin .IsMod}}<a href="/reports">reports{{if .Reports}} <span class="new">{{.Reports}}</span>{{end}}</a>{{end}}
-      <a class="name" href="/u/{{.Name}}">{{.Name}}</a>
-      {{if .IsAdmin}}<a href="/admin">admin</a>{{end}}
+      <a href="/notices"{{$.Here "/notices"}}>notices{{if .Notices}} <span class="new">{{.Notices}}</span>{{end}}</a>
+      {{if or .IsAdmin .IsMod}}<a href="/reports"{{$.Here "/reports"}}>reports{{if .Reports}} <span class="new">{{.Reports}}</span>{{end}}</a>{{end}}
+      <a class="name" href="/u/{{.Name}}"{{$.Here (print "/u/" .Name) "/account"}}>{{.Name}}</a>
+      {{if .IsAdmin}}<a href="/admin"{{$.Here "/admin"}}>admin</a>{{end}}
       <form method="post" action="/logout" class="inline">
         <input type="hidden" name="csrf" value="{{$.CSRF}}">
         <button class="link">log out</button>
       </form>
     {{else}}
-      <a href="/login">log in</a>
-      {{if .RegOpen}}<a href="/register">sign up</a>{{end}}
+      <a href="/login"{{.Here "/login"}}>log in</a>
+      {{if .RegOpen}}<a href="/register"{{.Here "/register"}}>sign up</a>{{end}}
     {{end}}
   </nav>
 </header>

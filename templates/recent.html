@@ -3,7 +3,7 @@
 <h1>Recent threads</h1>
 {{if .Threads}}
 {{if .User}}
-<form method="post" action="/read">
+<form method="post" action="/read" class="bar">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <button class="small">mark all as read</button>
 </form>
