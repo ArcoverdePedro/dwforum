@@ -19,6 +19,7 @@ import (
 	"os"
 	"path"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -303,7 +304,7 @@ func (v *view) Here(paths ...string) template.HTMLAttr {
 
 // render builds the page whole in memory, then sends it the way that costs
 // the fewest bytes and round trips over Tor:
-//   - GET pages may stay in the browser's memory (Tor Browser keeps no disk
+//   - GET pages, except those in neverStored, may stay in the browser's memory (Tor Browser keeps no disk
 //     cache), so Back shows them without a round trip. Everything else, POST
 //     results included (one shows a new password), is never stored.
 //   - Each GET 200 is tagged with a hash of its HTML (ETag), so a reload asks
@@ -333,7 +334,7 @@ func (a *app) render(w http.ResponseWriter, r *http.Request, status int, page st
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Vary", "Accept-Encoding")
-	if r.Method == http.MethodGet {
+	if r.Method == http.MethodGet && !slices.Contains(neverStored, page) {
 		h.Set("Cache-Control", "private, no-cache")
 	}
 	if r.Method == http.MethodGet && status == http.StatusOK {
@@ -360,6 +361,9 @@ func (a *app) render(w http.ResponseWriter, r *http.Request, status int, page st
 	_, _ = buf.WriteTo(gz)
 	_ = gz.Close()
 }
+
+// neverStored are the pages that "back" must not show after logging out.
+var neverStored = []string{"admin", "adminboard", "reports", "notices", "account"}
 
 // gzipPool reuses compressors: each one holds a few hundred KB of tables.
 var gzipPool = sync.Pool{New: func() any { return gzip.NewWriter(nil) }}

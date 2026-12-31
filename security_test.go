@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -248,5 +249,22 @@ func TestRename(t *testing.T) {
 	wantCode(t, code, http.StatusNotFound, "old name")
 	if code, body := ta.client().login("keeper", goodPW); code != 200 || !strings.Contains(body, "/admin") {
 		t.Errorf("login with the new name: %d", code)
+	}
+}
+
+func TestPrivatePagesNotStored(t *testing.T) {
+	ta := newTestApp(t, noLimits)
+	c := ta.admin("boss")
+	for path, want := range map[string]string{
+		"/": "private, no-cache", "/admin": "no-store", "/admin/boards/1": "no-store",
+		"/reports": "no-store", "/notices": "no-store", "/account": "no-store",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.AddCookie(&http.Cookie{Name: "sid", Value: c.jar["sid"]}) // #nosec G124 -- request cookie in a test
+		rec := httptest.NewRecorder()
+		ta.h.ServeHTTP(rec, req)
+		if got := rec.Header().Get("Cache-Control"); rec.Code != 200 || got != want {
+			t.Errorf("%s: %d, Cache-Control %q, want %q", path, rec.Code, got, want)
+		}
 	}
 }
