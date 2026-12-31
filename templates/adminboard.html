@@ -6,20 +6,20 @@
 <form method="post" action="/admin/boards/{{$id}}" class="narrow card">
   <input type="hidden" name="csrf" value="{{$csrf}}">
   {{template "boardfields" .Board}}
-  <button>Salvar</button>
+  <button>Save</button>
 </form>
-<h2>Moderadores</h2>
+<h2>Moderators</h2>
 {{range .Mods}}
 <form method="post" action="/admin/boards/{{$id}}/mods">
   <input type="hidden" name="csrf" value="{{$csrf}}">
   <input type="hidden" name="name" value="{{.}}">
-  <a href="/u/{{.}}">{{.}}</a> <button class="small danger">remover</button>
+  <a href="/u/{{.}}">{{.}}</a> <button class="small danger">remove</button>
 </form>
 {{end}}
 <form method="post" action="/admin/boards/{{$id}}/mods" class="narrow card">
   <input type="hidden" name="csrf" value="{{$csrf}}">
   <input type="hidden" name="on" value="1">
-  <label>Nome do usuário <input name="name" required maxlength="24"></label>
-  <button>Adicionar</button>
+  <label>User name <input name="name" required maxlength="24"></label>
+  <button>Add</button>
 </form>
 {{end}}

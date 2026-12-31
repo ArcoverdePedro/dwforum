@@ -2,19 +2,19 @@
 {{define "content"}}
 {{$admin := .IsAdmin}}{{$mod := .CanMod}}{{$csrf := .CSRF}}{{$user := .User}}{{$thread := .Thread}}
 {{$open := or (not .Thread.Locked) $mod}}
-<p><a href="/">Início</a> › <a href="/b/{{.Board.Slug}}">{{.Board.Name}}</a></p>
+<p><a href="/">Home</a> › <a href="/b/{{.Board.Slug}}">{{.Board.Name}}</a></p>
 <h1>{{if .Thread.Pinned}}📌 {{end}}{{if .Thread.Locked}}🔒 {{end}}{{.Thread.Title}}</h1>
 {{if $mod}}
 <div class="inline">
 <form method="post" action="/admin/threads/{{.Thread.ID}}/lock" class="inline">
   <input type="hidden" name="csrf" value="{{$csrf}}">
   <input type="hidden" name="locked" value="{{if .Thread.Locked}}0{{else}}1{{end}}">
-  <button class="small">{{if .Thread.Locked}}destrancar{{else}}trancar{{end}} tópico</button>
+  <button class="small">{{if .Thread.Locked}}unlock{{else}}lock{{end}} thread</button>
 </form>
 <form method="post" action="/admin/threads/{{.Thread.ID}}/pin" class="inline">
   <input type="hidden" name="csrf" value="{{$csrf}}">
   <input type="hidden" name="pinned" value="{{if .Thread.Pinned}}0{{else}}1{{end}}">
-  <button class="small">{{if .Thread.Pinned}}desafixar{{else}}fixar{{end}} tópico</button>
+  <button class="small">{{if .Thread.Pinned}}unpin{{else}}pin{{end}} thread</button>
 </form>
 </div>
 {{end}}
@@ -24,11 +24,11 @@
   <h2>{{.Question}}</h2>
   <input type="hidden" name="csrf" value="{{$csrf}}">
   {{range .Options}}
-  <label>{{if $canVote}}<input type="radio" name="option" value="{{.ID}}" required{{if .Mine}} checked{{end}}> {{end}}{{.Label}} <small>{{.Votes}} ({{$poll.Percent .Votes}}%){{if .Mine}} · seu voto{{end}}</small>
+  <label>{{if $canVote}}<input type="radio" name="option" value="{{.ID}}" required{{if .Mine}} checked{{end}}> {{end}}{{.Label}} <small>{{.Votes}} ({{$poll.Percent .Votes}}%){{if .Mine}} · your vote{{end}}</small>
     <progress max="{{if $poll.Total}}{{$poll.Total}}{{else}}1{{end}}" value="{{.Votes}}"></progress></label>
   {{end}}
-  {{if $canVote}}<button class="small">{{if .Voted}}mudar voto{{else}}votar{{end}}</button>{{end}}
-  <small>{{.Total}} {{if eq .Total 1}}voto{{else}}votos{{end}}{{if $thread.Locked}} · encerrada{{end}}</small>
+  {{if $canVote}}<button class="small">{{if .Voted}}change vote{{else}}vote{{end}}</button>{{end}}
+  <small>{{.Total}} {{if eq .Total 1}}vote{{else}}votes{{end}}{{if $thread.Locked}} · closed{{end}}</small>
 </form>
 {{end}}
 
@@ -38,15 +38,15 @@
 <article class="post" id="p{{.ID}}">
   <div class="who">
     <a class="name" href="/u/{{.Author}}">{{.Author}}</a>
-    {{if .AuthorAdmin}}<span class="mut">admin</span>{{else if .AuthorMod}}<span class="mut">moderador</span>{{end}}{{if .IsFirst}} <span class="mut">autor</span>{{end}}
-    <small>{{.AuthorPosts}} {{if eq .AuthorPosts 1}}mensagem{{else}}mensagens{{end}}<br>desde {{month .AuthorSince}}</small>
+    {{if .AuthorAdmin}}<span class="mut">admin</span>{{else if .AuthorMod}}<span class="mut">moderator</span>{{end}}{{if .IsFirst}} <span class="mut">author</span>{{end}}
+    <small>{{.AuthorPosts}} {{if eq .AuthorPosts 1}}post{{else}}posts{{end}}<br>since {{month .AuthorSince}}</small>
   </div>
   <div class="said">
   <div class="meta">
-    <a href="#p{{.ID}}">#{{.ID}}</a> <span>{{date .CreatedAt}}{{if .EditedAt}} · editado {{date .EditedAt}}{{end}}</span>
+    <a href="#p{{.ID}}">#{{.ID}}</a> <span>{{date .CreatedAt}}{{if .EditedAt}} · edited {{date .EditedAt}}{{end}}</span>
     {{if $user}}<span class="tools">
-      {{if $open}}<a href="/t/{{$thread.ID}}/reply?quote={{.ID}}">citar</a>{{end}}
-      {{if .Mine}}{{if or $admin (not $thread.Locked)}}<a href="/p/{{.ID}}/edit">editar</a>{{end}}{{else}}<a href="/p/{{.ID}}/report">denunciar</a>{{end}}
+      {{if $open}}<a href="/t/{{$thread.ID}}/reply?quote={{.ID}}">quote</a>{{end}}
+      {{if .Mine}}{{if or $admin (not $thread.Locked)}}<a href="/p/{{.ID}}/edit">edit</a>{{end}}{{else}}<a href="/p/{{.ID}}/report">report</a>{{end}}
     </span>{{end}}
   </div>
   <div class="body">{{.HTML}}</div>
@@ -56,18 +56,18 @@
     {{end}}
   </div>
   {{if $mod}}
-  <details class="mod"><summary>moderar</summary>
+  <details class="mod"><summary>moderate</summary>
     <form method="post" action="/admin/posts/{{.ID}}/delete" class="inline">
       <input type="hidden" name="csrf" value="{{$csrf}}">
-      {{if .IsFirst}}<label class="inline"><input type="checkbox" name="confirm" value="yes"> confirmar</label>{{end}}
-      <button class="small danger">{{if .IsFirst}}apagar tópico{{else}}apagar{{end}}</button>
+      {{if .IsFirst}}<label class="inline"><input type="checkbox" name="confirm" value="yes"> confirm</label>{{end}}
+      <button class="small danger">{{if .IsFirst}}delete thread{{else}}delete{{end}}</button>
     </form>
     {{if and $admin (not .AuthorAdmin)}}
     <form method="post" action="/admin/ban" class="inline">
       <input type="hidden" name="csrf" value="{{$csrf}}">
       <input type="hidden" name="name" value="{{.Author}}">
-      <label class="inline"><input type="checkbox" name="purge" value="yes"> apagar posts</label>
-      <button class="small danger">banir</button>
+      <label class="inline"><input type="checkbox" name="purge" value="yes"> delete posts</label>
+      <button class="small danger">ban</button>
     </form>
     {{end}}
   </details>
@@ -80,15 +80,15 @@
 
 {{if .User}}
   {{if $open}}
-  <h2>Responder</h2>
+  <h2>Reply</h2>
   <form method="post" action="/t/{{.Thread.ID}}" class="card">
     <input type="hidden" name="csrf" value="{{$csrf}}">
     {{template "message" ""}}
-    <button>Responder</button>
-    <button name="action" value="preview">Ver prévia</button>
+    <button>Reply</button>
+    <button name="action" value="preview">Preview</button>
   </form>
-  {{else}}<p class="empty">🔒 Tópico trancado.</p>{{end}}
+  {{else}}<p class="empty">🔒 Thread locked.</p>{{end}}
 {{else}}
-<p class="note"><a href="/login">Entre</a> para responder.</p>
+<p class="note"><a href="/login">Log in</a> to reply.</p>
 {{end}}
 {{end}}

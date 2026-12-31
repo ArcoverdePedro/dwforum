@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -11,20 +11,20 @@
 <header class="top">
   <a class="brand" href="/">{{.Site}}</a>
   <nav>
-    <a href="/recent">recentes</a>
-    <a href="/search">buscar</a>
+    <a href="/recent">recent</a>
+    <a href="/search">search</a>
     {{with .User}}
-      <a href="/notices">avisos{{if .Notices}} <span class="new">{{.Notices}}</span>{{end}}</a>
-      {{if or .IsAdmin .IsMod}}<a href="/reports">denúncias{{if .Reports}} <span class="new">{{.Reports}}</span>{{end}}</a>{{end}}
+      <a href="/notices">notices{{if .Notices}} <span class="new">{{.Notices}}</span>{{end}}</a>
+      {{if or .IsAdmin .IsMod}}<a href="/reports">reports{{if .Reports}} <span class="new">{{.Reports}}</span>{{end}}</a>{{end}}
       <a class="name" href="/u/{{.Name}}">{{.Name}}</a>
       {{if .IsAdmin}}<a href="/admin">admin</a>{{end}}
       <form method="post" action="/logout" class="inline">
         <input type="hidden" name="csrf" value="{{$.CSRF}}">
-        <button class="link">sair</button>
+        <button class="link">log out</button>
       </form>
     {{else}}
-      <a href="/login">entrar</a>
-      {{if .RegOpen}}<a href="/register">cadastrar</a>{{end}}
+      <a href="/login">log in</a>
+      {{if .RegOpen}}<a href="/register">sign up</a>{{end}}
     {{end}}
   </nav>
 </header>

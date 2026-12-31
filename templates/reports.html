@@ -1,17 +1,17 @@
-{{define "title"}}Denúncias — {{.Site}}{{end}}
+{{define "title"}}Reports — {{.Site}}{{end}}
 {{define "content"}}
 {{$csrf := .CSRF}}
-<h1>Denúncias</h1>
+<h1>Reports</h1>
 {{range .Reports}}
 <article class="found">
-  <div><a class="title" href="{{.URL}}">{{.Title}}</a> — post de <a href="/u/{{.Author}}">{{.Author}}</a></div>
+  <div><a class="title" href="{{.URL}}">{{.Title}}</a> — post by <a href="/u/{{.Author}}">{{.Author}}</a></div>
   <p>{{.Excerpt}}</p>
-  <p><strong>Motivo:</strong> {{.Reason}} <small>— {{.Reporter}}, {{date .SentAt}}</small></p>
+  <p><strong>Reason:</strong> {{.Reason}} <small>— {{.Reporter}}, {{date .SentAt}}</small></p>
   <form method="post" action="/p/{{.ID}}/resolve" class="inline">
     <input type="hidden" name="csrf" value="{{$csrf}}">
-    <button class="small">manter o post</button>
+    <button class="small">keep the post</button>
   </form>
 </article>
-{{else}}<p class="empty">Nenhuma denúncia pendente.</p>{{end}}
+{{else}}<p class="empty">No pending reports.</p>{{end}}
 {{template "pager" .}}
 {{end}}

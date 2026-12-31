@@ -1,36 +1,36 @@
 # dwforum
 
-Fórum minimalista para rodar como **serviço onion (Tor)**, feito para quase não precisar de manutenção.
+A minimalist forum to run as an **onion service (Tor)**, made to need almost no maintenance.
 
-- **Zero JavaScript**: funciona no Tor Browser no nível de segurança "Safest". A CSP bloqueia qualquer script.
-- **Nenhuma requisição externa**: sem CDN, fontes ou analytics. Nenhum IP é registrado (atrás do Tor eles nem existem).
-- **O container do fórum não tem rede** (`network_mode: none`). O Tor fala com ele por um socket Unix, então mesmo um bug no app não consegue vazar o IP do servidor.
-- **Feito para a latência do Tor** (cada ida e volta custa ~0,85 s): uma requisição por página (o CSS vem dentro dela), HTML com gzip, conexões mantidas por 120 s e "voltar" sem rede. Detalhes e a configuração do Tor em [docs/tor.md](docs/tor.md).
-- Binário Go único e estático + SQLite, numa imagem distroless (sem shell), somente leitura, sem capabilities.
-- Contas sem e-mail, sessões com tokens com hash, CSRF em todos os formulários, bcrypt, intervalo mínimo entre posts e limite de cadastros. Os limites de login e cadastro valem por circuito Tor (o Tor informa o ID do circuito ao fórum), então um visitante não consegue bloquear o acesso dos outros. Cada conta aceita ainda 30 senhas erradas seguidas, depois uma por segundo (mais rápido do que um circuito sozinho consegue tentar); uma senha certa zera a contagem.
-- **Conversa:** citar posts (`>>12` vira link e avisa o autor), formatação simples (negrito, itálico, código, spoiler, citação), prévia, editar e apagar o próprio post, votos 👍 / 👎 / 🤔 e enquetes.
-- **Navegação:** tópicos recentes, marca de não lido que leva ao primeiro post novo, link direto para a última mensagem, tópicos fixados, seções agrupadas por categoria e busca que ignora acentos.
-- **Pessoas:** avisos de citação e resposta, perfil com bio e assinatura, troca da própria senha, denúncias e moderadores por seção.
-- Moderação: criar/apagar seções, apagar posts/tópicos, trancar tópicos, banir (com opção de apagar todo o conteúdo do usuário).
+- **Zero JavaScript**: works in Tor Browser at the "Safest" security level. The CSP blocks any script.
+- **No external requests**: no CDN, fonts or analytics. No IP is logged (behind Tor there are none).
+- **The forum's container has no network** (`network_mode: none`). Tor talks to it through a Unix socket, so not even a bug in the app can leak the server's IP.
+- **Made for Tor's latency** (each round trip costs ~0.85 s): one request per page (the CSS comes inside it), gzipped HTML, connections kept for 120 s and "back" without the network. Details and the Tor configuration in [docs/tor.md](docs/tor.md).
+- A single static Go binary + SQLite, in a distroless image (no shell), read-only, without capabilities.
+- Accounts without e-mail, sessions with hashed tokens, CSRF protection on every form, bcrypt, a minimum interval between posts and a limit on sign-ups. The login and sign-up limits apply per Tor circuit (Tor tells the forum the circuit's ID), so one visitor cannot block access for the others. Each account also accepts 30 wrong passwords in a row, then one per second (faster than a single circuit can try); a right password clears the count.
+- **Conversation:** quoting posts (`>>12` becomes a link and notifies the author), simple formatting (bold, italic, code, spoiler, quote), preview, editing and deleting your own posts, 👍 / 👎 / 🤔 votes and polls.
+- **Navigation:** recent threads, an unread mark that leads to the first new post, a direct link to the last post, pinned threads, sections grouped by category and a search that ignores accents.
+- **People:** notices of quotes and replies, a profile with bio and signature, changing your own password, reports and moderators per section.
+- Moderation: create/delete sections, delete posts/threads, lock threads, ban (with the option of deleting all of the user's content).
 
-## Subir (no servidor)
+## Getting started (on the server)
 
-Requisitos: Linux com Docker e o plugin Compose. Em Debian/Ubuntu, ative também as atualizações automáticas do sistema (`apt install unattended-upgrades`).
+Requirements: Linux with Docker and the Compose plugin. On Debian/Ubuntu, also turn on the system's automatic updates (`apt install unattended-upgrades`).
 
-### Jeito mais simples
+### The simplest way
 
-Para experimentar ou ter um fórum pequeno. Numa pasta vazia chamada `dwforum`, salve como `docker-compose.yml` (imagens para `amd64`):
+To try it out or to run a small forum. In an empty folder named `dwforum`, save this as `docker-compose.yml` (images for `amd64`):
 
 ```yaml
 services:
   forum:
     image: ghcr.io/arcoverdepedro/dwforum:latest
     restart: unless-stopped
-    network_mode: none          # sem internet: só o Tor fala com o fórum
+    network_mode: none          # no internet: only Tor talks to the forum
     environment:
-      FORUM_TITLE: Meu Fórum
+      FORUM_TITLE: My Forum
       SUPERUSER: admin
-      SUPERPASS: troque-esta-senha   # de 10 a 72 caracteres, sem $
+      SUPERPASS: change-this-password   # 10 to 72 characters, no $
     volumes:
       - forum-data:/data
       - forum-sock:/run/forum
@@ -41,7 +41,7 @@ services:
     depends_on:
       - forum
     volumes:
-      - tor-data:/var/lib/tor   # guarda a chave do endereço .onion
+      - tor-data:/var/lib/tor   # holds the key of the .onion address
       - forum-sock:/run/forum
 
 volumes:
@@ -50,140 +50,140 @@ volumes:
   tor-data:
 ```
 
-Troque a senha **antes** de subir: o admin é criado na primeira vez, e mudar o arquivo depois não muda a senha dele.
+Change the password **before** starting: the admin is created the first time, and changing the file later does not change their password.
 
 ```sh
 docker compose up -d
-docker compose logs tor | grep onion             # seu endereço .onion (se não aparecer, espere e repita)
-docker compose pull && docker compose up -d      # atualizar: pelo menos uma vez por mês
+docker compose logs tor | grep onion             # your .onion address (if it does not show, wait and repeat)
+docker compose pull && docker compose up -d      # update: at least once a month
 ```
 
-`docker compose down` para o fórum sem perder nada. **Nunca use `down -v`:** apaga os posts e a chave do `.onion`. Não há backup automático (veja [Backups](#backups-a-única-coisa-que-você-precisa-guardar)). Para um servidor de verdade, prefira uma das opções abaixo, que restringem mais os containers, limitam os logs e deixam a senha num arquivo separado.
+`docker compose down` stops the forum without losing anything. **Never use `down -v`:** it deletes the posts and the `.onion` key. There is no automatic backup (see [Backups](#backups-the-only-thing-you-need-to-keep)). For a real server, prefer one of the options below, which restrict the containers further, limit the logs and keep the password in a separate file.
 
-### Com as imagens prontas
+### With the ready-made images
 
-Só precisa de um arquivo; nada é compilado no servidor (imagens para `amd64`):
+It needs only one file; nothing is compiled on the server (images for `amd64`):
 
 ```sh
 sudo mkdir -p /opt/dwforum && cd /opt/dwforum
 sudo curl -fsSLO https://raw.githubusercontent.com/ArcoverdePedro/dwforum/main/docker-compose.yml
-printf 'SUPERUSER=admin\nSUPERPASS=troque-esta-senha\n' | sudo tee .env >/dev/null && sudo chmod 600 .env && sudo nano .env
+printf 'SUPERUSER=admin\nSUPERPASS=change-this-password\n' | sudo tee .env >/dev/null && sudo chmod 600 .env && sudo nano .env
 sudo docker compose pull && sudo docker compose up -d
-sudo docker compose logs tor | grep onion                      # seu endereço .onion
+sudo docker compose logs tor | grep onion                      # your .onion address
 ```
 
-São duas imagens, porque o fórum não tem rede e só o Tor fala com ele: `ghcr.io/arcoverdepedro/dwforum` e `ghcr.io/arcoverdepedro/dwforum-tor`. Baixar é anônimo, sem conta nem token. Assim não há backup automático: para tê-lo, use o clone do repositório (abaixo) com `FORUM_USE_IMAGES=true` no `.env`.
+There are two images, because the forum has no network and only Tor talks to it: `ghcr.io/arcoverdepedro/dwforum` and `ghcr.io/arcoverdepedro/dwforum-tor`. Downloading them is anonymous, with no account or token. This way has no automatic backup: to get one, use the clone of the repository (below) with `FORUM_USE_IMAGES=true` in `.env`.
 
-### Construindo do código
+### Building from source
 
 ```sh
 sudo git clone https://github.com/ArcoverdePedro/dwforum.git /opt/dwforum
 cd /opt/dwforum
-sudo cp .env.example .env && sudo nano .env               # defina SUPERUSER e SUPERPASS (admin)
-sudo docker compose up -d --build                           # constrói e sobe (alguns minutos na 1ª vez)
-sudo docker compose logs tor | grep onion                      # seu endereço .onion
+sudo cp .env.example .env && sudo nano .env               # set SUPERUSER and SUPERPASS (admin)
+sudo docker compose up -d --build                           # builds and starts (a few minutes the 1st time)
+sudo docker compose logs tor | grep onion                      # your .onion address
 
-# Rebuild diário (backup + pacotes novos do Alpine/Tor + restart). Não fala com o GitHub.
+# Daily rebuild (backup + new Alpine/Tor packages + restart). Does not talk to GitHub.
 sudo cp deploy/forum-update.service deploy/forum-update.timer /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now forum-update.timer
 ```
 
-O endereço `.onion` é criado sozinho na primeira subida e aparece em destaque no log do Tor (`Forum online em: http://….onion`). Com `docker compose up --build` (sem `-d`) ele aparece direto no terminal. A chave fica no volume `tor-data`, então o endereço é o mesmo nas próximas subidas.
+The `.onion` address is created by itself on the first start and stands out in Tor's log (`Forum online at: http://….onion`). With `docker compose up --build` (without `-d`) it shows right in the terminal. The key stays in the `tor-data` volume, so the address is the same on later starts.
 
-Pronto: o fórum já vem com a seção **Geral** e com o admin definido em `SUPERUSER`/`SUPERPASS`, criado na primeira subida. Se essa conta já existir, ela fica como está (a senha não é trocada pelo `.env`).
+That is it: the forum comes with a **General** section and with the admin set in `SUPERUSER`/`SUPERPASS`, created on the first start. If that account already exists, it stays as it is (`.env` does not change its password).
 
-Sem `SUPERUSER`, crie o admin à mão: `sudo docker compose exec forum /forum -make-admin SEU_NOME` (mostra uma senha aleatória uma vez; se a conta já existe, só a promove a admin).
+Without `SUPERUSER`, create the admin by hand: `sudo docker compose exec forum /forum -make-admin YOUR_NAME` (shows a random password once; if the account already exists, it only promotes it to admin).
 
-Pelo link **admin** no topo da página você:
-- cria, edita e apaga seções, e escolhe a categoria e os moderadores de cada uma;
-- vê os usuários e pode banir, desbanir, gerar uma nova senha (para quem esqueceu) ou apagar a conta com todos os posts;
-- em cada tópico, apaga posts ou o tópico inteiro (com confirmação), tranca ou fixa o tópico e bane o autor.
+Through the **admin** link at the top of the page you can:
+- create, edit and delete sections, and choose each one's category and moderators;
+- see the users and ban or unban them, generate a new password (for someone who forgot theirs) or delete the account with all its posts;
+- in each thread, delete posts or the whole thread (with confirmation), lock or pin the thread and ban the author.
 
-Os **moderadores** de uma seção fazem o mesmo dentro dela, menos banir. As denúncias aparecem no link **denúncias** do topo, para eles e para os admins.
+The **moderators** of a section can do the same inside it, except ban. Reports show up under the **reports** link at the top, for them and for the admins.
 
-Não há, de propósito: envio de imagens (metadados identificam pessoas), "quem está online" (expõe horários de uso) nem mensagens privadas (quem administra o servidor poderia lê-las). Pelo mesmo motivo, saiba que quem tem acesso ao banco vê quem votou em quê nas enquetes.
+Left out on purpose: image uploads (metadata identifies people), "who is online" (exposes when people use the site) and private messages (whoever runs the server could read them). For the same reason, be aware that anyone with access to the database can see who voted for what in polls.
 
-O timer diário faz um backup e reconstrói as imagens; às segundas, do zero, para pegar as correções de segurança dos pacotes do Alpine e do Tor. Ele **não** traz código novo nem imagens base novas: os Dockerfiles fixam as bases por digest, então o `--pull` não muda nada. Isso tudo chega só quando você aplica uma atualização testada (veja [Aplicar no servidor](#aplicar-no-servidor)).
+The daily timer makes a backup and rebuilds the images; on Mondays from scratch, to get the security fixes of the Alpine and Tor packages. It does **not** bring new code or new base images: the Dockerfiles pin the bases by digest, so `--pull` changes nothing. All of that arrives only when you apply a tested update (see [Applying on the server](#applying-on-the-server)).
 
-## Atualizações automáticas (CI)
+## Automatic updates (CI)
 
-O código fica num repositório **público no GitHub**, e o GitHub Actions testa e atualiza tudo sozinho. Você só entra quando algum teste falha. O que passa nos testes é juntado na branch `dev`; uma vez por mês a `dev` inteira é testada de novo e vai para a `main`, com uma release listando o que mudou. O servidor nunca fala com o GitHub sozinho: aplicar uma atualização nele continua manual.
+The code lives in a **public GitHub repository**, and GitHub Actions tests and updates everything by itself. You step in only when a test fails. Whatever passes the tests is merged into the `dev` branch; once a month all of `dev` is tested again and goes to `main`, with a release listing what changed. The server never talks to GitHub on its own: applying an update to it is still done by hand.
 
 ```
-Dependabot (dias úteis, 05:00 UTC; versões com 7+ dias) → PR para a dev → testes completos
-   ├─ passou → merge automático na dev (qualquer tipo: Go, Docker, actions, pip, major)
-   └─ falhou → tenta mais uma vez no dia seguinte; se falhar de novo, o PR fica aberto para você
+Dependabot (weekdays, 05:00 UTC; versions 7+ days old) → PR into dev → full tests
+   ├─ passed → automatic merge into dev (any kind: Go, Docker, actions, pip, major)
+   └─ failed → tries once more the next day; if it fails again, the PR stays open for you
 
-todo dia, 07:17 UTC → testes completos na dev (CVEs novos, pacotes novos do Alpine)
-   └─ falhou → issue "Testes da branch dev falharam" (fecha sozinha quando volta a passar)
+every day, 07:17 UTC → full tests on dev (new CVEs, new Alpine packages)
+   └─ failed → issue "Tests on the dev branch failed" (closes by itself when they pass again)
 
-uma vez por mês, junto com o teste diário → PR dev → main
-   ├─ passou → a main avança para o commit testado + tag e release (AAAA.MM.DD.N)
-   └─ falhou → o PR fica aberto; quando a dev voltar a passar, ele entra sozinho
+once a month, along with the daily test → PR dev → main
+   ├─ passed → main moves to the tested commit + tag and release (YYYY.MM.DD.N)
+   └─ failed → the PR stays open; when dev passes again, it goes in by itself
 
-alerta de segurança → PR direto para a main (regra do GitHub) → passou → merge na hora
-mudança na main → testes → a main é trazida para a dev (se houver conflito, abre um PR para você)
+security alert → PR straight into main (GitHub's rule) → passed → merged at once
+change in main → tests → main is brought into dev (on a conflict, it opens a PR for you)
 ```
 
-A atualização mensal sai no primeiro dia do mês em que a `dev` tiver algo novo. Para adiantar, abra você mesmo um PR `dev → main`: ele entra quando os testes da `dev` passarem (*Actions → dev-flow → Run workflow* roda na hora). **Um PR `dev → main` aberto é sempre mesclado pela automação quando os testes passam.**
+The monthly update comes out on the first day of the month on which `dev` has something new. To bring it forward, open a `dev → main` PR yourself: it goes in when the tests on `dev` pass (*Actions → dev-flow → Run workflow* runs them right away). **An open `dev → main` PR is always merged by the automation when the tests pass.**
 
-Testes completos, os mesmos em todo PR, na `dev` e na `main` (`.github/workflows/tests.yml`), em paralelo:
+Full tests, the same on every PR, on `dev` and on `main` (`.github/workflows/tests.yml`), in parallel:
 
-- `check`: `scripts/check.sh` (URLs externas, arquivos proibidos no git, `shellcheck`, `gofmt`, `go vet`, `go test -race`, `golangci-lint` com `gosec`; o hook de pre-commit roda o mesmo script);
-- `audit`: `govulncheck` (vulnerabilidades conhecidas que o código de fato chama) e a configuração do próprio CI: schemas e `zizmor` (actions sem SHA fixo, injeção de script, permissões demais);
-- `gitleaks`: segredos nos commits novos de cada PR e push; no histórico inteiro no teste diário da `dev`;
-- `stack`: `scripts/stack-test.sh`, que constrói as duas imagens do zero, sobe a stack, confere que `forum` e `tor` ficam saudáveis, faz o que um visitante faz (cadastro, tópico, resposta) testa backup + restauração, conferindo que a conta e os posts voltaram, e roda o `deploy/update.sh` do servidor;
-- `trivy (forum)` / `trivy (tor)`: vulnerabilidades HIGH/CRITICAL corrigíveis nas imagens que o `stack` construiu (nada vai para um registry).
+- `check`: `scripts/check.sh` (external URLs, files forbidden in git, `shellcheck`, `gofmt`, `go vet`, `go test -race`, `golangci-lint` with `gosec`; the pre-commit hook runs the same script);
+- `audit`: `govulncheck` (known vulnerabilities that the code actually calls) and the CI's own configuration: schemas and `zizmor` (actions without a pinned SHA, script injection, excessive permissions);
+- `gitleaks`: secrets in the new commits of each PR and push; in the whole history in the daily test of `dev`;
+- `stack`: `scripts/stack-test.sh`, which builds both images from scratch, starts the stack, checks that `forum` and `tor` become healthy, does what a visitor does (sign-up, thread, reply), tests backup + restore, checking that the account and the posts came back, and runs the server's `deploy/update.sh`;
+- `trivy (forum)` / `trivy (tor)`: fixable HIGH/CRITICAL vulnerabilities in the images that `stack` built (nothing goes to a registry).
 
-Fora deles, o CodeQL do GitHub analisa o código Go e os workflows; os alertas aparecem na aba *Security* e não seguram merges.
+Besides these, GitHub's CodeQL analyzes the Go code and the workflows; its alerts show up in the *Security* tab and do not hold merges.
 
-As versões do Go e do `golangci-lint` do CI vêm do `Dockerfile` e de `ci/tools/Dockerfile`, então o Dependabot atualiza as duas. Os pacotes do Alpine, incluindo o Tor, não têm versão fixa: vêm a cada build do zero.
+The CI's Go and `golangci-lint` versions come from `Dockerfile` and `ci/tools/Dockerfile`, so Dependabot updates both. The Alpine packages, Tor included, have no pinned version: they come with each build from scratch.
 
-### Imagens prontas
+### Ready-made images
 
-Depois que os testes passam na `main`, o `publish.yml` envia ao registro do GitHub (`ghcr.io`) exatamente as imagens que foram testadas, sem reconstruir. Toda terça ele testa e publica de novo, para trazer pacotes novos do Alpine e do Tor. Cada publicação tem a tag `latest` e uma fixa, `AAAA.MM.DD.N`, em que `N` é 1, 2, 3... conforme as publicações do dia (em UTC). As releases usam o mesmo formato com contagem própria, então o mesmo número pode não ser o mesmo commit: o commit de cada imagem aparece no resumo da execução do `publish`.
+After the tests pass on `main`, `publish.yml` sends to GitHub's registry (`ghcr.io`) exactly the images that were tested, without rebuilding. Every Tuesday it tests and publishes again, to bring new Alpine and Tor packages. Each publication has the `latest` tag and a fixed one, `YYYY.MM.DD.N`, where `N` is 1, 2, 3... following the day's publications (in UTC). Releases use the same format with a count of their own, so the same number may not be the same commit: each image's commit is in the summary of the `publish` run.
 
-### Segurança da automação
+### Security of the automation
 
-- **Espera de 7 dias** antes de aceitar uma versão nova, tempo em que a maioria das versões maliciosas é descoberta. Exceções: correções de segurança e imagens cuja data de publicação o registry não informa.
-- **Os testes só leem.** Eles rodam código de terceiros com um token sem escrita e sem segredos. Quem escreve é o `dev-flow.yml`, que roda sempre a cópia da `main`, nunca a de um PR, e não executa o código testado.
-- **Uma chave só para este repositório.** Os pushes da automação usam uma *deploy key* com escrita, guardada no environment `automation`, que só jobs da `main` conseguem ler. O `GITHUB_TOKEN` não serve: não pode alterar workflows, e o que ele envia não dispara testes. Para trocar a chave: `ci/setup-github.sh --rotate-key`.
-- **PRs de estranhos** só rodam workflows depois do seu clique, e nunca são mesclados pela automação.
-- **O limite disso:** testes não provam que uma dependência é honesta. Antes de aplicar no servidor, vale ler a release do mês.
+- **A 7-day wait** before accepting a new version, time in which most malicious versions are discovered. Exceptions: security fixes and images whose publication date the registry does not give.
+- **The tests only read.** They run third-party code with a token that cannot write and without secrets. What writes is `dev-flow.yml`, which always runs `main`'s copy, never a PR's, and does not execute the tested code.
+- **A key for this repository only.** The automation's pushes use a *deploy key* with write access, kept in the `automation` environment, which only jobs on `main` can read. `GITHUB_TOKEN` will not do: it cannot change workflows, and what it pushes does not trigger tests. To replace the key: `ci/setup-github.sh --rotate-key`.
+- **PRs from strangers** only run workflows after your click, and are never merged by the automation.
+- **The limit of all this:** tests do not prove that a dependency is honest. Before applying on the server, the month's release is worth reading.
 
-### Configuração no GitHub (uma vez só)
+### GitHub setup (once)
 
-Com o `gh` logado como dono do repositório, e depois que estes workflows estiverem na `main`:
+With `gh` logged in as the repository's owner, and once these workflows are on `main`:
 
 ```sh
 ci/setup-github.sh
 ```
 
-O script aplica tudo e pode rodar de novo sem estragar nada: só merge commits, token dos workflows só leitura (podendo abrir PRs), aprovação para PRs de fora, Dependabot, *secret scanning* com bloqueio de push, CodeQL, relato privado de vulnerabilidades, proteção da `main` e da `dev` contra exclusão e force push, e a chave da automação. A branch `dev` é criada sozinha.
+The script applies everything and can run again without breaking anything: merge commits only, a read-only token for the workflows (allowed to open PRs), approval for outside PRs, Dependabot, *secret scanning* with push protection, CodeQL, private vulnerability reporting, protection of `main` and `dev` against deletion and force pushes, and the automation's key. The `dev` branch is created by itself.
 
-Não ative *Require a pull request* nem *Require status checks* na `main` e na `dev` sem pôr *Deploy keys* na lista de bypass: a automação ficaria travada.
+Do not turn on *Require a pull request* or *Require status checks* on `main` and `dev` without adding *Deploy keys* to the bypass list: the automation would be stuck.
 
-### Aplicar no servidor
+### Applying on the server
 
-Quando sair uma release (ou um merge de segurança na `main`):
+When a release comes out (or a security merge into `main`):
 
 ```sh
 cd /opt/dwforum && sudo git pull && sudo deploy/update.sh
 ```
 
-Com as imagens prontas (`FORUM_USE_IMAGES=true` no `.env`), em vez disso:
+With the ready-made images (`FORUM_USE_IMAGES=true` in `.env`), instead:
 
 ```sh
 cd /opt/dwforum && sudo deploy/update.sh pull
 ```
 
-Nesse modo o timer diário só faz o backup, então as correções do Alpine e do Tor também só chegam quando você roda esse comando: rode pelo menos uma vez por mês. Se o servidor tem só o `docker-compose.yml`, use `sudo docker compose pull && sudo docker compose up -d --wait`. Para voltar a uma versão anterior, ponha `FORUM_TAG=<tag>` no `.env` e repita.
+In this mode the daily timer only makes the backup, so the Alpine and Tor fixes also arrive only when you run this command: run it at least once a month. If the server has only `docker-compose.yml`, use `sudo docker compose pull && sudo docker compose up -d --wait`. To go back to an earlier version, put `FORUM_TAG=<tag>` in `.env` and repeat.
 
-O `update.sh` faz o backup, reconstrói (ou baixa) as imagens com as versões novas e só termina com sucesso quando os containers novos ficam saudáveis e o Tor está alcançável na rede. Se a build falhar, o fórum antigo continua no ar. Se os containers novos não ficarem saudáveis, o comando falha. Para voltar à versão anterior: `sudo git checkout <tag anterior> && sudo deploy/update.sh`; depois, para voltar a seguir a `main`, use `sudo git checkout main`.
+`update.sh` makes the backup, rebuilds (or downloads) the images with the new versions and only succeeds when the new containers become healthy and Tor is reachable on the network. If the build fails, the old forum stays up. If the new containers do not become healthy, the command fails. To go back to the previous version: `sudo git checkout <previous tag> && sudo deploy/update.sh`; later, to follow `main` again, use `sudo git checkout main`.
 
-O servidor nunca fala com o GitHub sozinho: um acesso regular deixaria o IP do servidor nos registros do GitHub, ligado a este repositório. O `git pull` ou `update.sh pull` manual é a única conexão, e só quando você decide.
+The server never talks to GitHub on its own: regular access would leave the server's IP in GitHub's records, tied to this repository. The manual `git pull` or `update.sh pull` is the only connection, and only when you decide.
 
-**Servidor instalado antes de o repositório ser público (uma vez só).** A *deploy key* do servidor não é mais necessária, e sem ela o acesso deixa de identificar a sua conta:
+**A server installed before the repository was public (once).** The server's *deploy key* is no longer needed, and without it the access no longer identifies your account:
 
 ```sh
 cd /opt/dwforum
@@ -192,57 +192,57 @@ sudo git config --unset core.sshCommand
 sudo git pull
 ```
 
-Se o servidor tinha uma deploy key, apague-a em *Settings → Deploy keys* (não a `dwforum-automation`, que é a da automação).
+If the server had a deploy key, delete it in *Settings → Deploy keys* (not `dwforum-automation`, which belongs to the automation).
 
-## Backups: a única coisa que você precisa guardar
+## Backups: the only thing you need to keep
 
-| Volume | Conteúdo | Se perder |
+| Volume | Contents | If you lose it |
 |---|---|---|
-| `dwforum_tor-data` | **chave privada do .onion** | o endereço do fórum muda para sempre |
-| `dwforum_forum-data` | banco de dados (`forum.db`) e `backup-1.db` … `backup-7.db` (uma cópia por dia da semana, feita pelo timer) | perde usuários e posts |
+| `dwforum_tor-data` | **private key of the .onion** | the forum's address changes forever |
+| `dwforum_forum-data` | database (`forum.db`) and `backup-1.db` … `backup-7.db` (one copy per weekday, made by the timer) | you lose users and posts |
 
-Copie os dois para fora do servidor de vez em quando (criptografados). As cópias diárias guardam os últimos 7 dias: protegem contra corrupção do banco e contra um erro de moderação percebido com atraso, mas não contra a perda do disco.
+Copy both off the server now and then (encrypted). The daily copies cover the last 7 days: they protect against database corruption and against a moderation mistake noticed late, but not against losing the disk.
 
 ```sh
 sudo docker run --rm -v dwforum_tor-data:/t -v dwforum_forum-data:/f -v "$PWD":/out alpine \
   sh -c 'tar czf /out/dwforum-backup.tgz /t /f/backup-*.db'
 ```
 
-## Configuração (`.env`)
+## Configuration (`.env`)
 
-| Variável | Padrão | |
+| Variable | Default | |
 |---|---|---|
-| `FORUM_TITLE` | `Fórum` | nome exibido |
-| `FORUM_REGISTRATION_OPEN` | `true` | `false` fecha novos cadastros |
-| `FORUM_POST_BURST` | `5` | posts seguidos permitidos por usuário antes do limite (admins não têm limite) |
-| `FORUM_POST_COOLDOWN` | `15` | depois da rajada, segundos para liberar cada novo post |
+| `FORUM_TITLE` | `Forum` | name shown |
+| `FORUM_REGISTRATION_OPEN` | `true` | `false` closes new sign-ups |
+| `FORUM_POST_BURST` | `5` | posts in a row allowed per user before the limit (admins have no limit) |
+| `FORUM_POST_COOLDOWN` | `15` | after the burst, seconds until each new post is allowed |
 
-## Desenvolvimento
+## Development
 
-Com Go instalado (versão do `go.mod`; com `GOTOOLCHAIN=auto`, o padrão, o `go` baixa a versão certa sozinho):
+With Go installed (the version in `go.mod`; with `GOTOOLCHAIN=auto`, the default, `go` downloads the right version by itself):
 
 ```sh
 go test ./...
 FORUM_DB=./dev.db FORUM_ADDR=:8080 go run .      # http://localhost:8080
-FORUM_DB=./dev.db go run . -make-admin chefe    # admin local
+FORUM_DB=./dev.db go run . -make-admin boss     # local admin
 git config core.hooksPath .githooks             # pre-commit: scripts/check.sh + gitleaks
-scripts/check.sh                                # o mesmo do job `check` do CI
-scripts/stack-test.sh                           # sobe a stack inteira num projeto à parte e testa (Docker)
+scripts/check.sh                                # the same as the CI job `check`
+scripts/stack-test.sh                           # starts the whole stack as a separate project and tests it (Docker)
 ```
 
-`scripts/check.sh` faz as checagens rápidas: URLs externas, arquivos proibidos no git (`.env`, `*.db`, chaves do Tor, backups), `shellcheck`, `gofmt`, `go vet`, `go test -race` e, se instalado, `golangci-lint`. `scripts/stack-test.sh` constrói as duas imagens do zero, sobe a stack com volumes próprios (não toca no fórum que estiver rodando) e confere que os containers ficam saudáveis, que a página abre pelo socket, que dá para se cadastrar e postar, que um backup restaurado volta ao estado certo e que o `deploy/update.sh` funciona.
+`scripts/check.sh` does the quick checks: external URLs, files forbidden in git (`.env`, `*.db`, Tor keys, backups), `shellcheck`, `gofmt`, `go vet`, `go test -race` and, if installed, `golangci-lint`. `scripts/stack-test.sh` builds both images from scratch, starts the stack with volumes of its own (it does not touch a forum that is running) and checks that the containers become healthy, that the page opens through the socket, that one can sign up and post, that a restored backup goes back to the right state and that `deploy/update.sh` works.
 
-Sem Go instalado:
+Without Go installed:
 
 ```sh
 docker run --rm -v "$PWD":/src -w /src golang:1.27.5-alpine go test ./...
 ```
 
-Um `forum.db` de qualquer versão anterior é atualizado sozinho na primeira subida, sem perder nada: contas, senhas, posts e sessões continuam valendo. A atualização só acrescenta ao banco, então a versão anterior também consegue abri-lo, se você precisar voltar.
+A `forum.db` from any earlier version is updated by itself on the first start, without losing anything: accounts, passwords, posts and sessions stay valid. The update removes nothing from the database, so the earlier version can open it too, if you need to go back. A first section still at its old address, from before the forum was in English, moves to `/b/general`; links to the old address stop working.
 
-## Cuidados operacionais
+## Operational care
 
-- Não rode outros serviços públicos (site normal, SSH com banner identificável etc.) no mesmo servidor sem pensar em correlação.
-- O fórum mostra horários em UTC (sem indicar isso nas páginas) e não registra IPs nem user agents. Os logs do Docker guardam só erros do app e mensagens do Tor (rotacionados, máx. 10 MB).
-- Se uma atualização deixar o fórum fora do ar, o timer falha: veja com `systemctl --failed` e `journalctl -u forum-update`.
-- Se aparecer spam, feche os cadastros (`FORUM_REGISTRATION_OPEN=false`) ou aumente `FORUM_POST_COOLDOWN` / diminua `FORUM_POST_BURST`, e use "banir + apagar posts".
+- Do not run other public services (a regular website, SSH with an identifiable banner, etc.) on the same server without thinking about correlation.
+- The forum shows times in UTC (without saying so on the pages) and does not log IPs or user agents. Docker's logs keep only app errors and Tor's messages (rotated, 10 MB at most).
+- If an update leaves the forum down, the timer fails: check with `systemctl --failed` and `journalctl -u forum-update`.
+- If spam shows up, close sign-ups (`FORUM_REGISTRATION_OPEN=false`) or raise `FORUM_POST_COOLDOWN` / lower `FORUM_POST_BURST`, and use "ban" with "delete posts" ticked.

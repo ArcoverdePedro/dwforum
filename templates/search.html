@@ -1,19 +1,19 @@
-{{define "title"}}Busca — {{.Site}}{{end}}
+{{define "title"}}Search — {{.Site}}{{end}}
 {{define "content"}}
-<h1>Busca</h1>
+<h1>Search</h1>
 <form method="get" action="/search">
-  <input name="q" value="{{.Query}}" maxlength="100" required aria-label="Buscar">
-  <button>Buscar</button>
+  <input name="q" value="{{.Query}}" maxlength="100" required aria-label="Search">
+  <button>Search</button>
 </form>
 {{if .Titles}}
-<h2>Tópicos</h2>
+<h2>Threads</h2>
 <ul>
-{{range .Titles}}<li><a class="title" href="/t/{{.ID}}">{{.Title}}</a> <small>por {{.Author}} em {{.BoardName}}</small></li>{{end}}
+{{range .Titles}}<li><a class="title" href="/t/{{.ID}}">{{.Title}}</a> <small>by {{.Author}} in {{.BoardName}}</small></li>{{end}}
 </ul>
 {{end}}
 {{if .Found}}
-<h2>Mensagens <small>{{if .Capped}}mais de {{end}}{{.Total}}</small></h2>
+<h2>Posts <small>{{if .Capped}}more than {{end}}{{.Total}}</small></h2>
 {{template "postlist" .}}
 {{template "pager" .}}
-{{else if and .Query (not .Titles)}}<p class="empty">Nada encontrado.</p>{{end}}
+{{else if and .Query (not .Titles)}}<p class="empty">Nothing found.</p>{{end}}
 {{end}}

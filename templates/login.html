@@ -1,11 +1,11 @@
-{{define "title"}}Entrar — {{.Site}}{{end}}
+{{define "title"}}Log in — {{.Site}}{{end}}
 {{define "content"}}
 <form method="post" action="/login" class="narrow card center">
-  <h1>Entrar</h1>
+  <h1>Log in</h1>
   <input type="hidden" name="csrf" value="{{.CSRF}}">
-  <label>Nome <input name="name" required autocomplete="username"></label>
-  <label>Senha <input name="password" type="password" required autocomplete="current-password"></label>
-  <button>Entrar</button>
-  {{if .RegOpen}}<p class="note">Sem conta? <a href="/register">Cadastre-se</a>.</p>{{end}}
+  <label>Name <input name="name" required autocomplete="username"></label>
+  <label>Password <input name="password" type="password" required autocomplete="current-password"></label>
+  <button>Log in</button>
+  {{if .RegOpen}}<p class="note">No account? <a href="/register">Sign up</a>.</p>{{end}}
 </form>
 {{end}}

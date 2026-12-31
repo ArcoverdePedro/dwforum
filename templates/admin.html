@@ -3,9 +3,9 @@
 {{$csrf := .CSRF}}
 <h1>Admin</h1>
 
-<h2>Seções</h2>
+<h2>Sections</h2>
 <div class="scroll"><table>
-  <thead><tr><th>Slug</th><th>Nome</th><th class="num">Tópicos</th><th></th></tr></thead>
+  <thead><tr><th>Slug</th><th>Name</th><th class="num">Threads</th><th></th></tr></thead>
   <tbody>
   {{range .Boards}}
     <tr>
@@ -13,11 +13,11 @@
       <td>{{.Name}}{{with .Category}} <small>({{.}})</small>{{end}}</td>
       <td class="num">{{.Threads}}</td>
       <td>
-        <a href="/admin/boards/{{.ID}}">editar e moderadores</a>
+        <a href="/admin/boards/{{.ID}}">edit and moderators</a>
         <form method="post" action="/admin/boards/{{.ID}}/delete" class="inline">
           <input type="hidden" name="csrf" value="{{$csrf}}">
-          <label class="inline"><input type="checkbox" name="confirm" value="yes"> confirmar</label>
-          <button class="small danger">apagar</button>
+          <label class="inline"><input type="checkbox" name="confirm" value="yes"> confirm</label>
+          <button class="small danger">delete</button>
         </form>
       </td>
     </tr>
@@ -25,21 +25,21 @@
   </tbody>
 </table></div>
 
-<h3>Nova seção</h3>
+<h3>New section</h3>
 <form method="post" action="/admin/boards" class="narrow card">
   <input type="hidden" name="csrf" value="{{$csrf}}">
   <label>Slug (a-z, 0-9, -) <input name="slug" required maxlength="32" pattern="[a-z0-9\-]+"></label>
   {{template "boardfields"}}
-  <button>Criar</button>
+  <button>Create</button>
 </form>
 
-<h2>Usuários</h2>
+<h2>Users</h2>
 <div class="scroll"><table>
-  <thead><tr><th>Nome</th><th class="when hide-sm">Desde</th><th class="num">Posts</th><th>Ações</th></tr></thead>
+  <thead><tr><th>Name</th><th class="when hide-sm">Since</th><th class="num">Posts</th><th>Actions</th></tr></thead>
   <tbody>
   {{range .Users}}
     <tr>
-      <td><a href="/u/{{.Name}}">{{.Name}}</a>{{if .IsAdmin}} <small>(admin)</small>{{else if .Banned}} <small>(banido)</small>{{end}}</td>
+      <td><a href="/u/{{.Name}}">{{.Name}}</a>{{if .IsAdmin}} <small>(admin)</small>{{else if .Banned}} <small>(banned)</small>{{end}}</td>
       <td class="when hide-sm"><small>{{date .CreatedAt}}</small></td>
       <td class="num">{{.Posts}}</td>
       <td><div class="inline">
@@ -47,23 +47,23 @@
         {{if .Banned}}
         <form method="post" action="/admin/users/{{.ID}}/unban" class="inline">
           <input type="hidden" name="csrf" value="{{$csrf}}">
-          <button class="small">desbanir</button>
+          <button class="small">unban</button>
         </form>
         {{else}}
         <form method="post" action="/admin/ban" class="inline">
           <input type="hidden" name="csrf" value="{{$csrf}}">
           <input type="hidden" name="name" value="{{.Name}}">
-          <button class="small danger">banir</button>
+          <button class="small danger">ban</button>
         </form>
         {{end}}
         <form method="post" action="/admin/users/{{.ID}}/password" class="inline">
           <input type="hidden" name="csrf" value="{{$csrf}}">
-          <button class="small">nova senha</button>
+          <button class="small">new password</button>
         </form>
         <form method="post" action="/admin/users/{{.ID}}/delete" class="inline">
           <input type="hidden" name="csrf" value="{{$csrf}}">
-          <label class="inline"><input type="checkbox" name="confirm" value="yes"> confirmar</label>
-          <button class="small danger">apagar conta e posts</button>
+          <label class="inline"><input type="checkbox" name="confirm" value="yes"> confirm</label>
+          <button class="small danger">delete account and posts</button>
         </form>
       {{end}}
       </div></td>
