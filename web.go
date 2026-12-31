@@ -129,6 +129,9 @@ type app struct {
 	// Reactions, votes and reports per account; searches per Tor circuit.
 	actLim    *limiter
 	searchLim *limiter
+	// Requests of any kind per Tor circuit. The proof of work is paid once per
+	// circuit, so without this a few circuits could keep every build slot busy.
+	pageLim *limiter
 	// Caps how many bcrypt hashes run at once.
 	pwSlots chan struct{}
 	// Caps how many pages are built at once.
@@ -180,6 +183,7 @@ func newApp(cfg config) (*app, error) {
 		textLim:      newLimiter(24*time.Hour/(2<<20), 400<<10),
 		actLim:       newLimiter(time.Second, 20),
 		searchLim:    newLimiter(time.Second, 10),
+		pageLim:      newLimiter(500*time.Millisecond, 30), // 30 at once, then 2 a second
 		pwSlots:      make(chan struct{}, 2),
 		buildSlots:   make(chan struct{}, maxBuilds),
 	}, nil
@@ -606,7 +610,9 @@ func (a *app) routes() http.Handler {
 	admin("POST /admin/users/{id}/password", a.withID(a.adminResetPassword))
 	admin("POST /admin/users/{id}/delete", a.withID(a.adminDeleteUser))
 
-	return securityHeaders(cleanPathsOnly(a, withTimeout(withCircuit(withCSRF(a.withUser(a.withBuildSlot(mux)))))))
+	// The page limit comes before anything that costs work, odd paths included.
+	return securityHeaders(withTimeout(withCircuit(a.withPageLimit(
+		cleanPathsOnly(a, withCSRF(a.withUser(a.withBuildSlot(mux))))))))
 }
 
 // requestTimeout bounds each request. Every slow step (SQLite, bcrypt,
@@ -660,6 +666,21 @@ func withCircuit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if pc, ok := r.Context().Value(connKey).(*proxyConn); ok {
 			r = r.WithContext(context.WithValue(r.Context(), circuitKey, pc.circuit()))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// withPageLimit limits requests per Tor circuit. The answer is plain text:
+// building a page to refuse one would undo part of the gain. Requests without
+// a circuit (the healthcheck, plain TCP in development) are not limited; the
+// path of the healthcheck is, since visitors can open it too.
+func (a *app) withPageLimit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if c := circuit(r); c != "" && !a.pageLim.allow(c) {
+			w.Header().Set("Retry-After", "5")
+			http.Error(w, "too many requests, wait a few seconds", http.StatusTooManyRequests)
+			return
 		}
 		next.ServeHTTP(w, r)
 	})

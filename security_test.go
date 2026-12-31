@@ -168,6 +168,45 @@ func TestUnreadPagesAreBounded(t *testing.T) {
 	}
 }
 
+// Pages are limited per circuit: the proof of work is paid once per circuit,
+// so a few circuits must not be able to keep every build slot busy.
+func TestPageLimitPerCircuit(t *testing.T) {
+	ta := newTestApp(t, func(a *app) { a.pageLim = newLimiter(time.Hour, 3) })
+	c := ta.clientOn("one")
+	for range 3 {
+		code, _ := c.get("/")
+		wantCode(t, code, http.StatusOK, "within the limit")
+	}
+	for _, path := range []string{"/", "/healthz", "/b/../x"} {
+		code, _ := c.get(path)
+		wantCode(t, code, http.StatusTooManyRequests, "past the limit: "+path)
+	}
+	code, _ := ta.clientOn("two").get("/")
+	wantCode(t, code, http.StatusOK, "another circuit")
+	for range 10 { // the healthcheck
+		code, _ = ta.client().get("/healthz")
+		wantCode(t, code, http.StatusOK, "no circuit")
+	}
+	for _, path := range []string{"/healthz", "/b/../x"} { // these count too
+		c := ta.clientOn(path)
+		for range 3 {
+			c.get(path)
+		}
+		code, _ := c.get("/")
+		wantCode(t, code, http.StatusTooManyRequests, "after 3 of "+path)
+	}
+}
+
+// The real limit leaves room for someone who opens many threads at once.
+func TestPageLimitAllowsBurst(t *testing.T) {
+	ta := newTestApp(t, nil)
+	c := ta.clientOn("reader")
+	for i := range 30 {
+		code, _ := c.get("/")
+		wantCode(t, code, http.StatusOK, fmt.Sprint("page ", i+1))
+	}
+}
+
 // With an invitation code, those without it cannot create accounts nor use up
 // the site-wide allowance for those who have it.
 func TestInvitationCode(t *testing.T) {

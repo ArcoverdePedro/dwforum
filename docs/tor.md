@@ -15,7 +15,7 @@ Tor Browser ── 3 relays ── rendezvous point ── 3 relays ── tor �
 | `SocksPort 0` | This Tor does not browse; it only publishes the service. |
 | `HiddenServiceDir /var/lib/tor/forum` | Holds the private key of the `.onion` address (`tor-data` volume: **back it up**). |
 | `HiddenServicePort 80 unix:/run/forum/forum.sock` | Port 80 of the `.onion` goes to the forum's socket. |
-| `HiddenServiceExportCircuitID haproxy` | Before each connection, Tor sends a `PROXY` line with the circuit ID. The forum uses that ID in place of the IP (which does not exist behind Tor) to limit logins and sign-ups per visitor. The forum reads this line only on the Unix socket. |
+| `HiddenServiceExportCircuitID haproxy` | Before each connection, Tor sends a `PROXY` line with the circuit ID. The forum uses that ID in place of the IP (which does not exist behind Tor) to limit logins, sign-ups, searches and pages per visitor: the proof of work below is paid once per circuit, not per page. The forum reads this line only on the Unix socket. |
 | `HiddenServiceNumIntroductionPoints 5` | Introduction points are the relays a visitor reaches first. 5 instead of 3 keeps the site reachable when some are slow or under attack. It barely changes latency. |
 | `MetricsPort 127.0.0.1:9035` | Numbers about this Tor, only inside the container. `deploy/update.sh` waits for them to know that the `.onion` is reachable, and fails if that does not happen within 5 minutes. |
 | `HiddenServiceEnableIntroDoSDefense 1` | The introduction points limit the rate of introduction requests. |
