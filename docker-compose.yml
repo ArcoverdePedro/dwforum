@@ -19,6 +19,8 @@ services:
       GOMEMLIMIT: 800MiB
       FORUM_TITLE: ${FORUM_TITLE:-Forum}
       FORUM_REGISTRATION_OPEN: ${FORUM_REGISTRATION_OPEN:-true}
+      FORUM_REGISTRATION_CODE: ${FORUM_REGISTRATION_CODE:-}
+      FORUM_MAX_DB_MB: ${FORUM_MAX_DB_MB:-2048}
       FORUM_POST_COOLDOWN: ${FORUM_POST_COOLDOWN:-15}
       FORUM_POST_BURST: ${FORUM_POST_BURST:-5}
       # Admin created on start if no account has this name (see .env.example).

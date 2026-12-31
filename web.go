@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"embed"
 	"encoding/base64"
@@ -54,6 +55,8 @@ type config struct {
 	regOpen      bool
 	postCooldown time.Duration
 	postBurst    int
+	regCode      string // asked for at sign-up; "" asks for none
+	maxDB        int64  // bytes; 0 for no limit
 }
 
 func env(key, def string) string {
@@ -79,6 +82,8 @@ func loadConfig() config {
 		regOpen:      env("FORUM_REGISTRATION_OPEN", "true") == "true",
 		postCooldown: time.Duration(envInt("FORUM_POST_COOLDOWN", 15)) * time.Second,
 		postBurst:    envInt("FORUM_POST_BURST", 5),
+		regCode:      env("FORUM_REGISTRATION_CODE", ""),
+		maxDB:        int64(envInt("FORUM_MAX_DB_MB", 2048)) << 20,
 	}
 }
 
@@ -106,6 +111,9 @@ type app struct {
 	// lock the account's owner out for good.
 	loginNameLim *limiter
 	postLim      *limiter
+	// Bytes of text per account: the 5 longest posts at once, 2 MB a day.
+	// postLim alone would let one account write almost 1 GB a day.
+	textLim *limiter
 	// Reactions, votes and reports per account; searches per Tor circuit.
 	actLim    *limiter
 	searchLim *limiter
@@ -157,6 +165,7 @@ func newApp(cfg config) (*app, error) {
 		loginLim:     newLimiter(2*time.Second, 1),
 		loginNameLim: newLimiter(time.Second, 30),
 		postLim:      newLimiter(cfg.postCooldown, cfg.postBurst),
+		textLim:      newLimiter(24*time.Hour/(2<<20), 400<<10),
 		actLim:       newLimiter(time.Second, 20),
 		searchLim:    newLimiter(time.Second, 10),
 		pwSlots:      make(chan struct{}, 2),
@@ -219,6 +228,7 @@ type view struct {
 	User    *User
 	CSRF    string
 	RegOpen bool
+	RegCode bool // sign-up asks for an invitation code
 
 	Boards  []Board
 	Board   *Board
@@ -305,7 +315,8 @@ func (v *view) Here(paths ...string) template.HTMLAttr {
 //     masking (maskToken).
 func (a *app) render(w http.ResponseWriter, r *http.Request, status int, page string, v view) {
 	v.path = r.URL.Path
-	v.Site, v.User, v.CSRF, v.RegOpen = a.cfg.title, currentUser(r), maskToken(csrfToken(r)), a.cfg.regOpen
+	v.Site, v.User, v.CSRF = a.cfg.title, currentUser(r), maskToken(csrfToken(r))
+	v.RegOpen, v.RegCode = a.cfg.regOpen, a.cfg.regCode != ""
 	var buf bytes.Buffer
 	if err := a.pages[page].Execute(&buf, &v); err != nil {
 		a.serverError(w, r, err)
@@ -580,7 +591,7 @@ func (a *app) routes() http.Handler {
 	admin("POST /admin/users/{id}/password", a.withID(a.adminResetPassword))
 	admin("POST /admin/users/{id}/delete", a.withID(a.adminDeleteUser))
 
-	return securityHeaders(cleanPathsOnly(a, withTimeout(withCircuit(withCSRF(a.withUser(mux))))))
+	return securityHeaders(cleanPathsOnly(a, withTimeout(withCircuit(withCSRF(a.withUser(a.withBuildSlot(mux)))))))
 }
 
 // requestTimeout bounds each request. Every slow step (SQLite, bcrypt,
@@ -771,17 +782,45 @@ func (a *app) thread(w http.ResponseWriter, r *http.Request, id int64) {
 
 // ---- posting ----
 
+// hasRoom: the database is below its size limit. Deleting makes room. It
+// answers the request when it is not.
+func (a *app) hasRoom(w http.ResponseWriter, r *http.Request) bool {
+	if a.cfg.maxDB == 0 {
+		return true
+	}
+	size, err := dbSize(r.Context(), a.readers)
+	if err != nil {
+		a.serverError(w, r, err)
+		return false
+	}
+	if size >= a.cfg.maxDB {
+		a.fail(w, r, http.StatusServiceUnavailable, "The forum is full: nothing new fits until an admin makes room.")
+		return false
+	}
+	return true
+}
+
 // cooldown limits how fast one account posts: a few posts in a row are fine
 // (a normal conversation never notices), a steady flood is not. It answers
 // the request and returns false when the user must wait.
 // shortcut: in memory, so the limit resets when the app restarts.
-func (a *app) cooldown(w http.ResponseWriter, r *http.Request, u *User) bool {
+// size is how many bytes of text the post has.
+func (a *app) cooldown(w http.ResponseWriter, r *http.Request, u *User, size int) bool {
 	if u.IsAdmin {
 		return true
 	}
-	wait, ok := a.postLim.take(strconv.FormatInt(u.ID, 10))
+	if !a.hasRoom(w, r) {
+		return false
+	}
+	key := strconv.FormatInt(u.ID, 10)
+	wait, ok := a.postLim.take(key)
 	if ok {
-		return true
+		if wait, ok = a.textLim.takeN(key, size); ok {
+			return true
+		}
+		a.fail(w, r, http.StatusTooManyRequests,
+			fmt.Sprintf("Too much text in one day. Wait %d minutes before posting again.", wait/time.Minute+1))
+		return false
 	}
 	secs := (wait + time.Second - 1) / time.Second // round up
 	a.fail(w, r, http.StatusTooManyRequests,
@@ -823,7 +862,7 @@ func (a *app) newThread(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if !a.cooldown(w, r, u) {
+	if !a.cooldown(w, r, u, len(title)+len(body)+len(question)+len(options)) {
 		return
 	}
 	id, err := createThread(r.Context(), a.writer, b.ID, u.ID, title, body, poll)
@@ -871,7 +910,7 @@ func (a *app) reply(w http.ResponseWriter, r *http.Request, id int64) {
 		a.showCompose(w, r, c)
 		return
 	}
-	if !a.cooldown(w, r, u) {
+	if !a.cooldown(w, r, u, len(body)) {
 		return
 	}
 	postID, position, err := createPost(r.Context(), a.writer, id, u.ID, body)
@@ -916,8 +955,23 @@ func (a *app) register(w http.ResponseWriter, r *http.Request) {
 	if c == "" {
 		c = "local"
 	}
-	if !a.regLim.allow(c) || !a.regAllLim.allow("all") {
+	tooMany := func() {
 		a.fail(w, r, http.StatusTooManyRequests, "Too many sign-ups right now. Wait a minute and try again.")
+	}
+	if !a.regLim.allow(c) {
+		tooMany()
+		return
+	}
+	// Before the site-wide allowance: only those invited can use it up.
+	if a.cfg.regCode != "" && subtle.ConstantTimeCompare(hashToken(strings.TrimSpace(r.PostForm.Get("code"))), hashToken(a.cfg.regCode)) != 1 {
+		a.fail(w, r, http.StatusForbidden, "Wrong invitation code.")
+		return
+	}
+	if !a.regAllLim.allow("all") {
+		tooMany()
+		return
+	}
+	if !a.hasRoom(w, r) {
 		return
 	}
 	var (

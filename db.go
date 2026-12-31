@@ -314,6 +314,13 @@ func maintain(ctx context.Context, db *sql.DB, now int64) error {
 	return err
 }
 
+// dbSize is the size of the database in bytes, without the free space inside.
+func dbSize(ctx context.Context, db dbtx) (n int64, err error) {
+	err = db.QueryRowContext(ctx, `SELECT (page_count - freelist_count) * page_size
+		FROM pragma_page_count, pragma_freelist_count, pragma_page_size`).Scan(&n)
+	return n, err
+}
+
 func now() int64 { return time.Now().Unix() }
 
 // fmtDate formats a Unix time in UTC.

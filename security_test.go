@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -163,4 +164,50 @@ func TestUnreadPagesAreBounded(t *testing.T) {
 	if res := roundTrip(t, "unix", sock, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"); !strings.HasPrefix(res, "HTTP/1.1 200") {
 		t.Errorf("front page meanwhile: %.60s", res)
 	}
+}
+
+// With an invitation code, those without it cannot create accounts nor use up
+// the site-wide allowance for those who have it.
+func TestInvitationCode(t *testing.T) {
+	ta := newTestApp(t, func(a *app) { a.cfg.regCode = "open-sesame-1" })
+	if _, body := ta.client().get("/register"); !strings.Contains(body, `name="code"`) {
+		t.Error("the form does not ask for the code")
+	}
+	sign := func(circuit, name, code string) int {
+		got, _ := ta.clientOn(circuit).post("/register", "name", name, "password", goodPW, "password2", goodPW, "code", code)
+		return got
+	}
+	for i := range 40 {
+		wantCode(t, sign(fmt.Sprint("evil", i), fmt.Sprint("evil", i), "guess"), http.StatusForbidden, "wrong code")
+	}
+	wantCode(t, sign("honest", "honest", " open-sesame-1 "), http.StatusOK, "right code")
+	if n := ta.count("SELECT COUNT(*) FROM users"); n != 1 {
+		t.Errorf("%d accounts, want 1", n)
+	}
+}
+
+func TestTextPerAccount(t *testing.T) {
+	ta := newTestApp(t, noLimits)
+	c := ta.member("filler")
+	last := 0
+	for i := range 7 {
+		last, _ = c.post("/b/general", "title", fmt.Sprint("Thread ", i), "body", strings.Repeat("\U00020000", 20000))
+	}
+	wantCode(t, last, http.StatusTooManyRequests, "seventh longest post in a row")
+	code, _ := ta.member("other").post("/b/general", "title", "Thread", "body", "hello")
+	wantCode(t, code, http.StatusOK, "another account")
+}
+
+func TestFullDatabase(t *testing.T) {
+	ta := newTestApp(t, noLimits)
+	c, boss := ta.member("anna"), ta.admin("boss")
+	ta.a.cfg.maxDB = 1
+	code, _ := c.post("/b/general", "title", "Thread", "body", "hello")
+	wantCode(t, code, http.StatusServiceUnavailable, "member posts")
+	code, _ = ta.client().post("/register", "name", "late", "password", goodPW, "password2", goodPW)
+	wantCode(t, code, http.StatusServiceUnavailable, "sign-up")
+	code, _ = c.login("anna", goodPW)
+	wantCode(t, code, http.StatusOK, "login")
+	code, _ = boss.post("/b/general", "title", "Notice", "body", "hello")
+	wantCode(t, code, http.StatusOK, "admin posts")
 }

@@ -214,6 +214,8 @@ sudo docker run --rm -v dwforum_tor-data:/t -v dwforum_forum-data:/f -v "$PWD":/
 |---|---|---|
 | `FORUM_TITLE` | `Forum` | name shown |
 | `FORUM_REGISTRATION_OPEN` | `true` | `false` closes new sign-ups |
+| `FORUM_REGISTRATION_CODE` | (none) | invitation code asked for at sign-up, 10 characters or more; recommended, since without one anybody can create accounts in bulk |
+| `FORUM_MAX_DB_MB` | `2048` | past this size of the database only admins can post, and sign-ups stop (`0`: no limit); each of the 7 daily backups may take as much |
 | `FORUM_POST_BURST` | `5` | posts in a row allowed per user before the limit (admins have no limit) |
 | `FORUM_POST_COOLDOWN` | `15` | after the burst, seconds until each new post is allowed |
 
@@ -245,4 +247,5 @@ A `forum.db` from any earlier version is updated by itself on the first start, w
 - Do not run other public services (a regular website, SSH with an identifiable banner, etc.) on the same server without thinking about correlation.
 - The forum shows times in UTC (without saying so on the pages) and does not log IPs or user agents. Docker's logs keep only app errors and Tor's messages (rotated, 10 MB at most).
 - If an update leaves the forum down, the timer fails: check with `systemctl --failed` and `journalctl -u forum-update`.
-- If spam shows up, close sign-ups (`FORUM_REGISTRATION_OPEN=false`) or raise `FORUM_POST_COOLDOWN` / lower `FORUM_POST_BURST`, and use "ban" with "delete posts" ticked.
+- Each account can write 2 MB of text a day (admins have no limit).
+- If spam shows up, set an invitation code (`FORUM_REGISTRATION_CODE`), close sign-ups (`FORUM_REGISTRATION_OPEN=false`) or raise `FORUM_POST_COOLDOWN` / lower `FORUM_POST_BURST`, and use "ban" with "delete posts" ticked.
