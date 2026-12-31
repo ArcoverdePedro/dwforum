@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -210,4 +211,22 @@ func TestFullDatabase(t *testing.T) {
 	wantCode(t, code, http.StatusOK, "login")
 	code, _ = boss.post("/b/general", "title", "Notice", "body", "hello")
 	wantCode(t, code, http.StatusOK, "admin posts")
+}
+
+// A password published in the README must not open anybody's admin account.
+func TestExamplePasswordsRefused(t *testing.T) {
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	examples := regexp.MustCompile(`SUPERPASS(?:: |=)([\w-]+)`).FindAllSubmatch(readme, -1)
+	if len(examples) == 0 {
+		t.Fatal("no example found in README.md")
+	}
+	ta := newTestApp(t, noLimits)
+	for _, m := range examples {
+		if _, err := ensureSuperuser(context.Background(), ta.a, "boss", string(m[1])); err == nil {
+			t.Errorf("accepted %s", m[1])
+		}
+	}
 }

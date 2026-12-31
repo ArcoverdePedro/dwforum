@@ -79,7 +79,7 @@ There are two images, because the forum has no network and only Tor talks to it:
 ```sh
 sudo git clone https://github.com/ArcoverdePedro/dwforum.git /opt/dwforum
 cd /opt/dwforum
-sudo cp .env.example .env && sudo nano .env               # set SUPERUSER and SUPERPASS (admin)
+sudo cp .env.example .env && sudo chmod 600 .env && sudo nano .env               # set SUPERUSER and SUPERPASS (admin)
 sudo docker compose up -d --build                           # builds and starts (a few minutes the 1st time)
 sudo docker compose logs tor | grep onion                      # your .onion address
 

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -110,6 +111,9 @@ const (
 	suExistsMember
 )
 
+// examplePasswords are the ones README.md shows.
+var examplePasswords = []string{"change-me-now", "change-this-password"}
+
 // ensureSuperuser creates the admin account named in SUPERUSER with the
 // password in SUPERPASS (both set in .env), if no account has that name yet.
 // An existing account is left alone: the password is never reset from .env.
@@ -133,6 +137,10 @@ func ensureSuperuser(ctx context.Context, a *app, name, pw string) (superuser, e
 			return suExistsAdmin, nil
 		}
 		return suExistsMember, nil
+	}
+	// Only for a new account: a forum already running keeps starting.
+	if slices.Contains(examplePasswords, pw) {
+		return 0, errors.New("superuser: SUPERPASS is still the example from the README, which everybody knows: change it")
 	}
 	hash, err := hashPassword(pw)
 	if err == nil {
