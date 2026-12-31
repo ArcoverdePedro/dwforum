@@ -74,9 +74,18 @@ service can deliver, and the bottleneck is the Tor network, not the app. It is
 not trivial here either: the forum keeps everything in a local SQLite file, so
 several instances would need a shared database (or read-only replicas). If it is
 ever needed, the first step is to run several `tor` containers (each with its own
-`HiddenServiceDir`) pointing to the same socket of the same forum, with
-Onionbalance in front: that splits the Tor load, which is the expensive part,
-without touching the database.
+`HiddenServiceDir`) in front of the same forum, with Onionbalance in front of
+them: that splits the Tor load, which is the expensive part, without touching
+the database. Two things would have to be solved first:
+
+- **Proof of work.** Onionbalance does not publish the proof-of-work parameters
+  in the main address's descriptor, so that address would lose the defense
+  above. So says [Tor's documentation](https://onionservices.torproject.org/technology/security/pow/)
+  as of May 2026: check the current state before using it.
+- **Circuit IDs.** They are a counter of each Tor process. Two Tors on the same
+  socket would repeat them, and different visitors would share the same limits
+  on logins, sign-ups and searches. Each Tor needs a socket of its own, and the
+  forum has to add which socket a connection came in on to the limits' keys.
 
 ## Single Onion Service: the shortcut that is **not** enabled
 
