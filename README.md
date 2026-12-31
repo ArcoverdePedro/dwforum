@@ -17,6 +17,24 @@ A minimalist forum to run as an **onion service (Tor)**, made to need almost no 
 
 Requirements: Linux with Docker and the Compose plugin. On Debian/Ubuntu, also turn on the system's automatic updates (`apt install unattended-upgrades`).
 
+### First: downloads through Tor
+
+GitHub and its registry record who downloads this repository and its images, and few servers do. So that your server's IP is not on that list, make its downloads go through Tor **before** the first one. This Tor is the system's own, apart from the forum's:
+
+```sh
+sudo apt install tor                                        # SOCKS proxy on 127.0.0.1:9050
+sudo git config --system http.proxy socks5h://127.0.0.1:9050
+sudo nano /etc/docker/daemon.json                           # add the "proxies" below
+sudo systemctl restart docker                               # restarts the containers
+docker info | grep -i proxy                                 # must show the two addresses
+```
+
+```json
+{ "proxies": { "http-proxy": "socks5://127.0.0.1:9050", "https-proxy": "socks5://127.0.0.1:9050" } }
+```
+
+This covers `git` and the images. It does not cover what a build downloads (Alpine packages, Go modules), so on a server prefer the ready-made images. If you skip this step, the server's IP is recorded.
+
 ### The simplest way
 
 To try it out or to run a small forum. In an empty folder named `dwforum`, save this as `docker-compose.yml` (images for `amd64`):
@@ -80,7 +98,7 @@ It needs only one file; nothing is compiled on the server (images for `amd64`):
 
 ```sh
 sudo mkdir -p /opt/dwforum && cd /opt/dwforum
-sudo curl -fsSLO https://raw.githubusercontent.com/ArcoverdePedro/dwforum/main/docker-compose.yml
+sudo curl --socks5-hostname 127.0.0.1:9050 -fsSLO https://raw.githubusercontent.com/ArcoverdePedro/dwforum/main/docker-compose.yml
 printf 'SUPERUSER=admin\nSUPERPASS=change-this-password\n' | sudo tee .env >/dev/null && sudo chmod 600 .env && sudo nano .env
 sudo docker compose pull && sudo docker compose up -d
 sudo docker compose logs tor | grep onion                      # your .onion address
@@ -201,7 +219,7 @@ In this mode the daily timer only makes the backup, so the Alpine and Tor fixes 
 
 `update.sh` makes the backup, rebuilds (or downloads) the images with the new versions and only succeeds when the new containers become healthy and Tor is reachable on the network. If the build fails, the old forum stays up. If the new containers do not become healthy, the command fails. To go back to the previous version: `sudo git checkout <previous tag> && sudo deploy/update.sh`; later, to follow `main` again, use `sudo git checkout main`.
 
-The server never talks to GitHub on its own: regular access would leave the server's IP in GitHub's records, tied to this repository. The manual `git pull` or `update.sh pull` is the only connection, and only when you decide.
+The server never talks to GitHub on its own: regular access would leave the server's IP in GitHub's records, tied to this repository. The manual `git pull` or `update.sh pull` is the only connection, only when you decide, and it should go [through Tor](#first-downloads-through-tor).
 
 **A server installed before the repository was public (once).** The server's *deploy key* is no longer needed, and without it the access no longer identifies your account:
 
