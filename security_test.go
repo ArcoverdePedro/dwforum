@@ -42,7 +42,7 @@ func onDisk(t *testing.T, path, text string) bool {
 		t.Fatalf("no database at %s (%v)", path, err)
 	}
 	for _, f := range files {
-		b, err := os.ReadFile(f)
+		b, err := os.ReadFile(f) // #nosec G304 -- files of the test's own temporary directory
 		if err != nil {
 			t.Fatal(err)
 		}
