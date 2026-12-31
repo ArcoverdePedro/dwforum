@@ -5,6 +5,7 @@
   <input type="hidden" name="csrf" value="{{.CSRF}}">
   <label>Name <input name="name" required autocomplete="username"></label>
   <label>Password <input name="password" type="password" required autocomplete="current-password"></label>
+  <label>Code (only with two-step login on) <input name="code" inputmode="numeric" autocomplete="one-time-code"></label>
   <button>Log in</button>
   {{if .RegOpen}}<p class="note">No account? <a href="/register">Sign up</a>.</p>{{end}}
 </form>

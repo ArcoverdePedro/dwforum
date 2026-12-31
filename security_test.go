@@ -257,7 +257,7 @@ func TestPrivatePagesNotStored(t *testing.T) {
 	c := ta.admin("boss")
 	for path, want := range map[string]string{
 		"/": "private, no-cache", "/admin": "no-store", "/admin/boards/1": "no-store",
-		"/reports": "no-store", "/notices": "no-store", "/account": "no-store",
+		"/reports": "no-store", "/notices": "no-store", "/account": "no-store", "/account/totp": "no-store",
 	} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.AddCookie(&http.Cookie{Name: "sid", Value: c.jar["sid"]}) // #nosec G124 -- request cookie in a test

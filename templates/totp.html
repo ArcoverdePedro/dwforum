@@ -1,0 +1,29 @@
+{{define "title"}}Two-step login — {{.Site}}{{end}}
+{{define "content"}}
+<h1>Two-step login</h1>
+{{if .TOTPSecret}}
+<form method="post" action="/account/totp" class="card">
+  <h2>Turn on</h2>
+  {{with .Message}}<p><strong>{{.}}</strong></p>{{end}}
+  <p>Logging in will ask for a code from an app, besides the password. Add this key to an app that makes TOTP codes, by hand or through the address below it:</p>
+  <p><code>{{.TOTPSecret}}</code></p>
+  <p><code>{{.TOTPURI}}</code></p>
+  <p class="note">It is not shown again once this is on. Without the app, only someone with access to the server can turn it off.</p>
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="secret" value="{{.TOTPSecret}}">
+  <label>Current password <input name="current" type="password" required autocomplete="current-password"></label>
+  <label>Code the app shows now <input name="code" required inputmode="numeric" autocomplete="one-time-code"></label>
+  <button>Turn on</button>
+</form>
+{{else}}
+<form method="post" action="/account/totp/off" class="card narrow">
+  <h2>Turn off</h2>
+  {{with .Message}}<p><strong>{{.}}</strong></p>{{end}}
+  <p>It is on: logging in asks for a code. To move to another app, turn it off and on again.</p>
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <label>Current password <input name="current" type="password" required autocomplete="current-password"></label>
+  <label>Code <input name="code" required inputmode="numeric" autocomplete="one-time-code"></label>
+  <button>Turn off</button>
+</form>
+{{end}}
+{{end}}

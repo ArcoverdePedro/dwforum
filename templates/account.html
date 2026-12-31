@@ -16,4 +16,5 @@
   <label>Repeat the new password <input name="password2" type="password" required minlength="10" maxlength="72" autocomplete="new-password"></label>
   <button>Change</button>
 </form>
+{{if .IsAdmin}}<p class="card"><a href="/account/totp">Two-step login</a>: a code from an app, besides the password.</p>{{end}}
 {{end}}

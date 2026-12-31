@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const usage = "usage: forum [-healthcheck | -make-admin NAME | -rename OLD NEW | -backup PATH]"
+const usage = "usage: forum [-healthcheck | -make-admin NAME | -rename OLD NEW | -totp-off NAME | -backup PATH]"
 
 func main() {
 	log.SetFlags(0)
@@ -48,6 +48,8 @@ func run(args []string) int {
 		return withDB(cfg, func(ctx context.Context, a *app) error { return makeAdmin(ctx, a, args[1]) })
 	case flag == "rename" && len(args) == 3:
 		return withDB(cfg, func(ctx context.Context, a *app) error { return rename(ctx, a, args[1], args[2]) })
+	case flag == "totp-off" && len(args) == 2:
+		return withDB(cfg, func(ctx context.Context, a *app) error { return totpOff(ctx, a, args[1]) })
 	case flag == "backup" && len(args) == 2:
 		return withDB(cfg, func(ctx context.Context, a *app) error {
 			if err := backupDB(ctx, a.writer, args[1]); err != nil {

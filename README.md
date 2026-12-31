@@ -11,7 +11,7 @@ A minimalist forum to run as an **onion service (Tor)**, made to need almost no 
 - **Conversation:** quoting posts (`>>12` becomes a link and notifies the author), simple formatting (bold, italic, code, spoiler, quote), preview, editing and deleting your own posts, 👍 / 👎 / 🤔 votes and polls.
 - **Navigation:** recent threads, an unread mark that leads to the first new post, a direct link to the last post, pinned threads, sections grouped by category and a search that ignores accents.
 - **People:** notices of quotes and replies, a profile with bio and signature, changing your own password, reports and moderators per section.
-- Moderation: create/delete sections, delete posts/threads, lock threads, ban (with the option of deleting all of the user's content).
+- Moderation: optional two-step login for admins (TOTP), create/delete sections, delete posts/threads, lock threads, ban (with the option of deleting all of the user's content).
 
 ## Getting started (on the server)
 
@@ -142,6 +142,21 @@ The **moderators** of a section can do the same inside it, except ban. Reports s
 Left out on purpose: image uploads (metadata identifies people), "who is online" (exposes when people use the site) and private messages (whoever runs the server could read them). For the same reason, be aware that anyone with access to the database can see who voted for what in polls.
 
 The daily timer makes a backup and rebuilds the images; on Mondays from scratch, to get the security fixes of the Alpine and Tor packages. It does **not** bring new code or new base images: the Dockerfiles pin the bases by digest, so `--pull` changes nothing. All of that arrives only when you apply a tested update (see [Applying on the server](#applying-on-the-server)).
+
+### Protecting the admin account
+
+Whoever finds out the admin's password controls the forum. Use a long random one, kept in a password manager, and turn on **two-step login** under *My account → Two-step login*: logging in then asks for a code from an app too. The app keeps the forum's title and the account's name next to the key.
+
+- The codes depend on the server's clock: keep it synchronized (`timedatectl` must show `System clock synchronized: yes`).
+- The key of the codes is readable in the database, so also in its backups: keep the ones off the server encrypted.
+- A version of the forum from before two-step login ignores it. After going back to one, the password alone logs in.
+- If you lose the app: `sudo docker compose exec forum /forum -totp-off NAME`.
+
+It does not stop somebody with many Tor circuits from using up the account's password tries, which delays your own login. If that happens:
+
+- stay logged in: a session lasts 30 days, and the limit only applies to logging in;
+- on the server, `sudo docker compose restart forum` clears the limits, which are kept in memory;
+- as a last resort, `sudo docker compose exec forum /forum -make-admin NEW_NAME` creates another admin, whose name nobody knows yet.
 
 ## Automatic updates (CI)
 
