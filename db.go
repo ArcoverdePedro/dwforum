@@ -221,7 +221,7 @@ func dsn(path string, pragmas ...string) string {
 // writer at a time) and sets up the database.
 func openDB(path string) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", dsn(path,
-		"foreign_keys(1)", "journal_mode(WAL)", "synchronous(NORMAL)",
+		"secure_delete(1)", "foreign_keys(1)", "journal_mode(WAL)", "synchronous(NORMAL)",
 		"busy_timeout(5000)", "temp_store(MEMORY)"))
 	if err != nil {
 		return nil, err
@@ -229,11 +229,38 @@ func openDB(path string) (*sql.DB, error) {
 	db.SetMaxOpenConns(1)
 	ctx := context.Background()
 	err = inTx(ctx, db, func(tx *sql.Tx) error { return migrate(ctx, tx) })
+	if err == nil {
+		err = scrub(ctx, db)
+	}
 	if err != nil {
 		_ = db.Close() // already failing; the schema error is the one to report
 		return nil, err
 	}
 	return db, nil
+}
+
+// scrub makes the search index erase the words of deleted posts, as the
+// secure_delete pragma does for the rest of the file. The first time, it also
+// clears what earlier versions left behind. The option is set last, so an
+// interrupted run starts over.
+func scrub(ctx context.Context, db *sql.DB) error {
+	var done bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM threads_fts_config WHERE k = 'secure-delete' AND v = 1)`).Scan(&done); err != nil || done {
+		return err
+	}
+	for _, q := range []string{
+		`INSERT INTO posts_fts(posts_fts) VALUES ('rebuild')`,
+		`INSERT INTO threads_fts(threads_fts) VALUES ('rebuild')`,
+		`VACUUM`,
+		`PRAGMA wal_checkpoint(TRUNCATE)`,
+		`INSERT INTO posts_fts(posts_fts, rank) VALUES ('secure-delete', 1)`,
+		`INSERT INTO threads_fts(threads_fts, rank) VALUES ('secure-delete', 1)`,
+	} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // openReaders opens a pool of n connections that can only read: a bug or
@@ -270,8 +297,8 @@ func inTx(ctx context.Context, db *sql.DB, f func(tx *sql.Tx) error) error {
 }
 
 // maintain is the hourly upkeep: it drops expired sessions and notices about
-// posts over 90 days old, and lets SQLite
-// refresh the statistics its query planner uses.
+// posts over 90 days old, lets SQLite refresh the statistics its query planner
+// uses, and empties the write-ahead log, which still holds deleted text.
 func maintain(ctx context.Context, db *sql.DB, now int64) error {
 	if _, err := db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at <= ?`, now); err != nil {
 		return err
@@ -280,7 +307,10 @@ func maintain(ctx context.Context, db *sql.DB, now int64) error {
 		WHERE post_id IN (SELECT id FROM posts WHERE created_at < ?)`, now-90*24*3600); err != nil {
 		return err
 	}
-	_, err := db.ExecContext(ctx, `PRAGMA optimize`)
+	if _, err := db.ExecContext(ctx, `PRAGMA optimize`); err != nil {
+		return err
+	}
+	_, err := db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
 	return err
 }
 

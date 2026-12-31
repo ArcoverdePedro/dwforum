@@ -3,6 +3,12 @@ package main
 // Attacks that once worked.
 
 import (
+	"bytes"
+	"context"
+	"database/sql"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,5 +25,87 @@ func TestMalformedLinksAreFast(t *testing.T) {
 	}
 	if out := string(formatText("http:/// then http://ok.example/a", nil)); !strings.Contains(out, `href="http://ok.example/a"`) {
 		t.Errorf("link after a malformed one: %s", out)
+	}
+}
+
+// onDisk: some file of the database at path still holds text, in any case.
+func onDisk(t *testing.T, path, text string) bool {
+	t.Helper()
+	files, err := filepath.Glob(path + "*")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no database at %s (%v)", path, err)
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(bytes.ToLower(b), []byte(text)) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestDeletedTextLeavesDisk(t *testing.T) {
+	ta := newTestApp(t, noLimits)
+	ta.member("anna")
+	ctx, path := context.Background(), filepath.Join(ta.dir, "forum.db")
+	id, err := createThread(ctx, ta.a.writer, 1, 1, "Plain", "opening", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post, _, err := createPost(ctx, ta.a.writer, id, 1, "zanzibarmarker "+strings.Repeat("pad ", 200))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone, err := createThread(ctx, ta.a.writer, 1, 1, "Timbuktumarker", "opening of another", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !onDisk(t, path, "zanzibarmarker") || !onDisk(t, path, "timbuktumarker") {
+		t.Fatal("the test does not see the text before it is deleted")
+	}
+	if _, _, _, err := deletePost(ctx, ta.a.writer, post, false); err != nil {
+		t.Fatal(err)
+	}
+	ta.exec("DELETE FROM threads WHERE id = " + strconv.FormatInt(gone, 10))
+	if err := maintain(ctx, ta.a.writer, now()); err != nil {
+		t.Fatal(err)
+	}
+	// The index keeps words in pieces, without what they share with the one before.
+	for _, text := range []string{"zanzibarmarker", "anzibarmarker", "timbuktumarker", "imbuktumarker"} {
+		if onDisk(t, path, text) {
+			t.Errorf("%q is still on disk", text)
+		}
+	}
+}
+
+// What earlier versions left in the file goes away with the update.
+func TestUpdateScrubsDeletedText(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "forum.db")
+	v1(t, path)
+	db, err := sql.Open("sqlite", dsn(path, "journal_mode(WAL)"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO posts (thread_id, user_id, body, created_at) VALUES (1, 1, 'zanzibarmarker', 1);
+		DELETE FROM posts WHERE body = 'zanzibarmarker'`); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	if !onDisk(t, path, "zanzibarmarker") {
+		t.Fatal("nothing left behind: the test proves nothing")
+	}
+	if db, err = openDB(path); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if onDisk(t, path, "zanzibarmarker") {
+		t.Error("still on disk after the update")
+	}
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM posts_fts WHERE posts_fts MATCH 'yesteryear'`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("search after the update: %d (%v)", n, err)
 	}
 }
