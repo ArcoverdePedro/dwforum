@@ -14,13 +14,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 )
 
-const usage = "usage: forum [-healthcheck | -make-admin NAME | -backup PATH]"
+const usage = "usage: forum [-healthcheck | -make-admin NAME | -rename OLD NEW | -backup PATH]"
 
 func main() {
 	log.SetFlags(0)
@@ -28,7 +29,11 @@ func main() {
 }
 
 func run(args []string) int {
-	cfg := loadConfig()
+	cfg, err := loadConfig()
+	if err != nil {
+		log.Printf("settings: %v", err)
+		return 1
+	}
 	// -flag and --flag both work.
 	flag := ""
 	if len(args) > 0 {
@@ -41,6 +46,8 @@ func run(args []string) int {
 		return healthcheck(cfg.addr)
 	case flag == "make-admin" && len(args) == 2:
 		return withDB(cfg, func(ctx context.Context, a *app) error { return makeAdmin(ctx, a, args[1]) })
+	case flag == "rename" && len(args) == 3:
+		return withDB(cfg, func(ctx context.Context, a *app) error { return rename(ctx, a, args[1], args[2]) })
 	case flag == "backup" && len(args) == 2:
 		return withDB(cfg, func(ctx context.Context, a *app) error {
 			if err := backupDB(ctx, a.writer, args[1]); err != nil {
@@ -99,6 +106,27 @@ func makeAdminPW(ctx context.Context, a *app, name string) (string, error) {
 	return pw, nil
 }
 
+// rename gives an account another name, everywhere it shows.
+func rename(ctx context.Context, a *app, from, to string) error {
+	if !validName(to) {
+		return fmt.Errorf("rename: invalid name %q: %s", to, nameRule)
+	}
+	res, err := a.writer.ExecContext(ctx, `UPDATE users SET name = ? WHERE name = ?`, to, from)
+	if isUniqueViolation(err) {
+		return fmt.Errorf("rename: %q is already taken", to)
+	}
+	if err != nil {
+		return fmt.Errorf("rename: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("rename: %w", err)
+	} else if n == 0 {
+		return fmt.Errorf("rename: no account named %q", from)
+	}
+	fmt.Printf("%s is now %s\n", from, to)
+	return nil
+}
+
 // superuser is what ensureSuperuser did.
 type superuser int
 
@@ -109,6 +137,9 @@ const (
 	suExistsAdmin
 	suExistsMember
 )
+
+// examplePasswords are the ones README.md shows.
+var examplePasswords = []string{"change-me-now", "change-this-password"}
 
 // ensureSuperuser creates the admin account named in SUPERUSER with the
 // password in SUPERPASS (both set in .env), if no account has that name yet.
@@ -133,6 +164,10 @@ func ensureSuperuser(ctx context.Context, a *app, name, pw string) (superuser, e
 			return suExistsAdmin, nil
 		}
 		return suExistsMember, nil
+	}
+	// Only for a new account: a forum already running keeps starting.
+	if slices.Contains(examplePasswords, pw) {
+		return 0, errors.New("superuser: SUPERPASS is still the example from the README, which everybody knows: change it")
 	}
 	hash, err := hashPassword(pw)
 	if err == nil {

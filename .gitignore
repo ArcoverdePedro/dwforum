@@ -12,3 +12,6 @@
 /.go/
 /.trivycache/
 /images/
+
+# Personal tooling
+/.claude/

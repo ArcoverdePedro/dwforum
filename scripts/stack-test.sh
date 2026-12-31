@@ -86,6 +86,26 @@ check_page
 visitor read
 echo "restore: ok"
 
+echo "--- backup and restore of the onion key"
+# The README's commands, without gpg: the address must survive losing the
+# volumes. The Tor image stands in for alpine, which it is built from.
+onion() { dc exec -T tor cat /var/lib/tor/forum/hostname; }
+vols() { docker run --rm -i --network none --user 0 --entrypoint sh \
+  -v "${COMPOSE_PROJECT_NAME}_tor-data:/t" -v "${COMPOSE_PROJECT_NAME}_forum-data:/f" dwforum-stacktest-tor -c "$1"; }
+address=$(onion)
+dc exec -T forum /forum -backup /data/backup-1.db
+saved=$(mktemp)
+vols 'tar cz /t /f/backup-*.db' > "$saved"
+dc stop
+vols 'rm -rf /t/* /f/*'
+# shellcheck disable=SC2016 # expands inside the container
+vols 'tar xz -C / && cp -p "$(ls -t /f/backup-*.db | head -n 1)" /f/forum.db && rm -f /f/forum.db-wal /f/forum.db-shm' < "$saved"
+rm -f "$saved"
+dc up -d --wait --wait-timeout 300
+[ "$(onion)" = "$address" ] || fail "the restored key gives another address"
+visitor read
+echo "onion key: ok"
+
 echo "--- deploy/update.sh"
 # The script the server runs every night: backup, rebuild, restart.
 UPDATE_LOCAL_ONLY=1 deploy/update.sh

@@ -17,6 +17,24 @@ A minimalist forum to run as an **onion service (Tor)**, made to need almost no 
 
 Requirements: Linux with Docker and the Compose plugin. On Debian/Ubuntu, also turn on the system's automatic updates (`apt install unattended-upgrades`).
 
+### First: downloads through Tor
+
+GitHub and its registry record who downloads this repository and its images, and few servers do. So that your server's IP is not on that list, make its downloads go through Tor **before** the first one. This Tor is the system's own, apart from the forum's:
+
+```sh
+sudo apt install tor                                        # SOCKS proxy on 127.0.0.1:9050
+sudo git config --system http.proxy socks5h://127.0.0.1:9050
+sudo nano /etc/docker/daemon.json                           # add the "proxies" below
+sudo systemctl restart docker                               # restarts the containers
+docker info | grep -i proxy                                 # must show the two addresses
+```
+
+```json
+{ "proxies": { "http-proxy": "socks5://127.0.0.1:9050", "https-proxy": "socks5://127.0.0.1:9050" } }
+```
+
+This covers `git` and the images. It does not cover what a build downloads (Alpine packages, Go modules), so on a server prefer the ready-made images. If you skip this step, the server's IP is recorded.
+
 ### The simplest way
 
 To try it out or to run a small forum. In an empty folder named `dwforum`, save this as `docker-compose.yml` (images for `amd64`):
@@ -27,6 +45,14 @@ services:
     image: ghcr.io/arcoverdepedro/dwforum:latest
     restart: unless-stopped
     network_mode: none          # no internet: only Tor talks to the forum
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    pids_limit: 256
+    logging: &logging
+      driver: local
+      options: { max-size: "5m", max-file: "2" }
     environment:
       FORUM_TITLE: My Forum
       SUPERUSER: admin
@@ -38,6 +64,12 @@ services:
   tor:
     image: ghcr.io/arcoverdepedro/dwforum-tor:latest
     restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    pids_limit: 256
+    logging: *logging
     depends_on:
       - forum
     volumes:
@@ -58,7 +90,7 @@ docker compose logs tor | grep onion             # your .onion address (if it do
 docker compose pull && docker compose up -d      # update: at least once a month
 ```
 
-`docker compose down` stops the forum without losing anything. **Never use `down -v`:** it deletes the posts and the `.onion` key. There is no automatic backup (see [Backups](#backups-the-only-thing-you-need-to-keep)). For a real server, prefer one of the options below, which restrict the containers further, limit the logs and keep the password in a separate file.
+`docker compose down` stops the forum without losing anything. **Never use `down -v`:** it deletes the posts and the `.onion` key. There is no automatic backup (see [Backups](#backups-the-only-thing-you-need-to-keep)). For a real server, prefer one of the options below, which keep the password in a separate file.
 
 ### With the ready-made images
 
@@ -66,7 +98,7 @@ It needs only one file; nothing is compiled on the server (images for `amd64`):
 
 ```sh
 sudo mkdir -p /opt/dwforum && cd /opt/dwforum
-sudo curl -fsSLO https://raw.githubusercontent.com/ArcoverdePedro/dwforum/main/docker-compose.yml
+sudo curl --socks5-hostname 127.0.0.1:9050 -fsSLO https://raw.githubusercontent.com/ArcoverdePedro/dwforum/main/docker-compose.yml
 printf 'SUPERUSER=admin\nSUPERPASS=change-this-password\n' | sudo tee .env >/dev/null && sudo chmod 600 .env && sudo nano .env
 sudo docker compose pull && sudo docker compose up -d
 sudo docker compose logs tor | grep onion                      # your .onion address
@@ -79,7 +111,7 @@ There are two images, because the forum has no network and only Tor talks to it:
 ```sh
 sudo git clone https://github.com/ArcoverdePedro/dwforum.git /opt/dwforum
 cd /opt/dwforum
-sudo cp .env.example .env && sudo nano .env               # set SUPERUSER and SUPERPASS (admin)
+sudo cp .env.example .env && sudo chmod 600 .env && sudo nano .env               # set SUPERUSER and SUPERPASS (admin)
 sudo docker compose up -d --build                           # builds and starts (a few minutes the 1st time)
 sudo docker compose logs tor | grep onion                      # your .onion address
 
@@ -93,6 +125,12 @@ The `.onion` address is created by itself on the first start and stands out in T
 That is it: the forum comes with a **General** section and with the admin set in `SUPERUSER`/`SUPERPASS`, created on the first start. If that account already exists, it stays as it is (`.env` does not change its password).
 
 Without `SUPERUSER`, create the admin by hand: `sudo docker compose exec forum /forum -make-admin YOUR_NAME` (shows a random password once; if the account already exists, it only promotes it to admin).
+
+**Pick an admin name that says nothing about you.** Anybody can open `/u/NAME` and see that the account is an admin. To change it later, rename the account first and then put the new name in `SUPERUSER` in `.env`, or the next start creates the old one again:
+
+```sh
+sudo docker compose exec forum /forum -rename OLD NEW
+```
 
 Through the **admin** link at the top of the page you can:
 - create, edit and delete sections, and choose each one's category and moderators;
@@ -181,7 +219,7 @@ In this mode the daily timer only makes the backup, so the Alpine and Tor fixes 
 
 `update.sh` makes the backup, rebuilds (or downloads) the images with the new versions and only succeeds when the new containers become healthy and Tor is reachable on the network. If the build fails, the old forum stays up. If the new containers do not become healthy, the command fails. To go back to the previous version: `sudo git checkout <previous tag> && sudo deploy/update.sh`; later, to follow `main` again, use `sudo git checkout main`.
 
-The server never talks to GitHub on its own: regular access would leave the server's IP in GitHub's records, tied to this repository. The manual `git pull` or `update.sh pull` is the only connection, and only when you decide.
+The server never talks to GitHub on its own: regular access would leave the server's IP in GitHub's records, tied to this repository. The manual `git pull` or `update.sh pull` is the only connection, only when you decide, and it should go [through Tor](#first-downloads-through-tor).
 
 **A server installed before the repository was public (once).** The server's *deploy key* is no longer needed, and without it the access no longer identifies your account:
 
@@ -201,12 +239,25 @@ If the server had a deploy key, delete it in *Settings → Deploy keys* (not `dw
 | `dwforum_tor-data` | **private key of the .onion** | the forum's address changes forever |
 | `dwforum_forum-data` | database (`forum.db`) and `backup-1.db` … `backup-7.db` (one copy per weekday, made by the timer) | you lose users and posts |
 
-Copy both off the server now and then (encrypted). The daily copies cover the last 7 days: they protect against database corruption and against a moderation mistake noticed late, but not against losing the disk.
+Copy both off the server now and then. The daily copies cover the last 7 days: they protect against database corruption and against a moderation mistake noticed late, but not against losing the disk. They also keep deleted posts for up to 7 days.
+
+Whoever gets the key can put up a copy of the forum at the same address, so the file is encrypted before it touches the disk (`gpg` asks for a passphrase; keep it somewhere else):
 
 ```sh
-sudo docker run --rm -v dwforum_tor-data:/t -v dwforum_forum-data:/f -v "$PWD":/out alpine \
-  sh -c 'tar czf /out/dwforum-backup.tgz /t /f/backup-*.db'
+sudo docker run --rm --network none -v dwforum_tor-data:/t:ro -v dwforum_forum-data:/f:ro alpine \
+  sh -c 'tar cz /t /f/backup-*.db' | gpg --symmetric --cipher-algo AES256 -o dwforum-backup.tgz.gpg
 ```
+
+To restore, on a server with the forum installed (this replaces its key and its database):
+
+```sh
+cd /opt/dwforum && sudo docker compose stop
+gpg -d dwforum-backup.tgz.gpg | sudo docker run --rm -i --network none -v dwforum_tor-data:/t -v dwforum_forum-data:/f alpine \
+  sh -c 'tar xz -C / && cp -p "$(ls -t /f/backup-*.db | head -n 1)" /f/forum.db && rm -f /f/forum.db-wal /f/forum.db-shm'
+sudo docker compose up -d
+```
+
+Try the restore once, on another machine: a backup never restored is only a hope. Do not leave both running, or they compete for the address.
 
 ## Configuration (`.env`)
 
@@ -214,6 +265,8 @@ sudo docker run --rm -v dwforum_tor-data:/t -v dwforum_forum-data:/f -v "$PWD":/
 |---|---|---|
 | `FORUM_TITLE` | `Forum` | name shown |
 | `FORUM_REGISTRATION_OPEN` | `true` | `false` closes new sign-ups |
+| `FORUM_REGISTRATION_CODE` | (none) | invitation code asked for at sign-up, 10 characters or more; recommended, since without one anybody can create accounts in bulk |
+| `FORUM_MAX_DB_MB` | `2048` | past this size of the database only admins can post, and sign-ups stop (`0`: no limit); each of the 7 daily backups may take as much |
 | `FORUM_POST_BURST` | `5` | posts in a row allowed per user before the limit (admins have no limit) |
 | `FORUM_POST_COOLDOWN` | `15` | after the burst, seconds until each new post is allowed |
 
@@ -242,7 +295,9 @@ A `forum.db` from any earlier version is updated by itself on the first start, w
 
 ## Operational care
 
+- The forum can be recognized as dwforum: its pages and their headers are the same as this public repository's. Whoever runs it should not be known for doing so.
 - Do not run other public services (a regular website, SSH with an identifiable banner, etc.) on the same server without thinking about correlation.
 - The forum shows times in UTC (without saying so on the pages) and does not log IPs or user agents. Docker's logs keep only app errors and Tor's messages (rotated, 10 MB at most).
 - If an update leaves the forum down, the timer fails: check with `systemctl --failed` and `journalctl -u forum-update`.
-- If spam shows up, close sign-ups (`FORUM_REGISTRATION_OPEN=false`) or raise `FORUM_POST_COOLDOWN` / lower `FORUM_POST_BURST`, and use "ban" with "delete posts" ticked.
+- Each account can write 2 MB of text a day (admins have no limit).
+- If spam shows up, set an invitation code (`FORUM_REGISTRATION_CODE`), close sign-ups (`FORUM_REGISTRATION_OPEN=false`) or raise `FORUM_POST_COOLDOWN` / lower `FORUM_POST_BURST`, and use "ban" with "delete posts" ticked.

@@ -7,6 +7,7 @@
   <label>Name <input name="name" required minlength="3" maxlength="24" pattern="[A-Za-z0-9_\-]+" autocomplete="username"></label>
   <label>Password (at least 10) <input name="password" type="password" required minlength="10" maxlength="72" autocomplete="new-password"></label>
   <label>Repeat the password <input name="password2" type="password" required minlength="10" maxlength="72" autocomplete="new-password"></label>
+  {{if .RegCode}}<label>Invitation code <input name="code" required autocomplete="off"></label>{{end}}
   <button>Sign up</button>
 </form>
 {{end}}

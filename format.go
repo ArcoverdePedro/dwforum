@@ -163,12 +163,17 @@ next:
 				continue
 			}
 		case 'h':
-			if u := linkAt(s[i:]); u != "" {
+			u, n := linkAt(s[i:])
+			if u != "" {
 				flush(i)
 				e := template.HTMLEscapeString(u)
 				b.WriteString(`<a href="` + e + `" rel="nofollow noopener noreferrer">` + e + "</a>")
 				i += len(u)
 				start = i
+				continue
+			}
+			if n > 0 { // malformed: reading its inside again and again takes quadratic time
+				i += n
 				continue
 			}
 		}
@@ -185,25 +190,27 @@ func isEmphasis(s string, i, end int) bool {
 	return !word(before) && !word(after) && s[i+1] != ' ' && s[end-2] != ' '
 }
 
-// linkAt returns the http(s) address s starts with, or "".
-func linkAt(s string) string {
+// linkAt returns the http(s) address s starts with, or "", and how much of s
+// it read to tell.
+func linkAt(s string) (link string, read int) {
 	if !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") {
-		return ""
+		return "", 0
 	}
 	if n := strings.IndexFunc(s, func(r rune) bool {
 		return unicode.IsSpace(r) || !unicode.IsGraphic(r) || strings.ContainsRune("<>\"`|", r)
 	}); n >= 0 {
 		s = s[:n]
 	}
+	read = len(s)
 	// Punctuation that belongs to the sentence, not to the address.
 	s = strings.TrimRight(s, ".,;:!?'*")
 	if strings.HasSuffix(s, ")") && !strings.Contains(s, "(") {
 		s = strings.TrimRight(s, ").,;:!?'*")
 	}
 	if u, err := url.Parse(s); err != nil || u.Host == "" {
-		return ""
+		return "", read
 	}
-	return s
+	return s, read
 }
 
 var spoilerRe = regexp.MustCompile(`\|\|[^\n]+?\|\|`)

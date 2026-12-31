@@ -598,7 +598,7 @@ func (a *app) edit(w http.ResponseWriter, r *http.Request, id int64) {
 		a.showCompose(w, r, c)
 		return
 	}
-	if !a.cooldown(w, r, currentUser(r)) {
+	if !a.cooldown(w, r, currentUser(r), len(title)+len(body)) {
 		return
 	}
 	if err := editPost(r.Context(), a.writer, p, title, body); err != nil {

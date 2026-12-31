@@ -32,6 +32,7 @@ const (
 	csrfKey
 	circuitKey
 	connKey
+	buildKey
 )
 
 func currentUser(r *http.Request) *User {
@@ -252,7 +253,10 @@ func (l *limiter) allow(key string) bool {
 // take takes one event for key, or returns how long until the next is
 // allowed. The mutex makes check and record one step, so parallel calls
 // cannot slip by.
-func (l *limiter) take(key string) (wait time.Duration, ok bool) {
+func (l *limiter) take(key string) (wait time.Duration, ok bool) { return l.takeN(key, 1) }
+
+// takeN takes n events at once; more than burst never fit.
+func (l *limiter) takeN(key string, n int) (wait time.Duration, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	t := time.Now()
@@ -267,10 +271,10 @@ func (l *limiter) take(key string) (wait time.Duration, ok bool) {
 	if v, ok := l.fullAt[key]; ok && v.After(t) {
 		full = v
 	}
-	slack := l.every * time.Duration(l.burst-1)
+	slack := l.every * time.Duration(l.burst-n)
 	if full.After(t.Add(slack)) {
 		return full.Sub(t) - slack, false
 	}
-	l.fullAt[key] = full.Add(l.every)
+	l.fullAt[key] = full.Add(l.every * time.Duration(n))
 	return 0, true
 }

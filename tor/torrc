@@ -30,3 +30,6 @@ HiddenServicePoWDefensesEnabled 1
 # of the forum's 1024 connections, which stay open 120 s when idle.
 HiddenServiceMaxStreams 32
 HiddenServiceMaxStreamsCloseCircuit 1
+# Under the container's 1 GB limit (docker-compose.yml): past this, Tor drops
+# the circuits that hold the most instead of being killed.
+MaxMemInQueues 512 MB
