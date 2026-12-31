@@ -27,8 +27,9 @@ HiddenServicePoWDefensesEnabled 1
 # Streams (HTTP connections) per circuit. A browser needs a handful (Tor
 # Browser opens at most 6 per site); a low cap means a flood needs many
 # circuits, each paying the proof-of-work, and one circuit cannot hold many
-# of the forum's 1024 connections, which stay open 120 s when idle.
-HiddenServiceMaxStreams 32
+# of the forum's 1024 connections, which stay open 120 s when idle: with 16,
+# taking them all needs 64 circuits.
+HiddenServiceMaxStreams 16
 HiddenServiceMaxStreamsCloseCircuit 1
 # Under the container's 1 GB limit (docker-compose.yml): past this, Tor drops
 # the circuits that hold the most instead of being killed.

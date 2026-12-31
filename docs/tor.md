@@ -20,7 +20,7 @@ Tor Browser ── 3 relays ── rendezvous point ── 3 relays ── tor �
 | `MetricsPort 127.0.0.1:9035` | Numbers about this Tor, only inside the container. `deploy/update.sh` waits for them to know that the `.onion` is reachable, and fails if that does not happen within 5 minutes. |
 | `HiddenServiceEnableIntroDoSDefense 1` | The introduction points limit the rate of introduction requests. |
 | `HiddenServicePoWDefensesEnabled 1` | Proof of work (below). |
-| `HiddenServiceMaxStreams 32` + `...CloseCircuit 1` | At most 32 open connections per circuit; a circuit that goes past that is closed. The forum keeps idle connections for 120 s (opening another costs a round trip over Tor), and this stops a single circuit from taking many of the 1024 slots. Tor Browser opens at most 6 per site. |
+| `HiddenServiceMaxStreams 16` + `...CloseCircuit 1` | At most 16 open connections per circuit; a circuit that goes past that is closed. The forum keeps idle connections for 120 s (opening another costs a round trip over Tor), and this stops a single circuit from taking many of the 1024 slots: it takes 64 circuits, each paying the proof of work, to fill them. Tor Browser opens at most 6 per site. |
 
 ## Proof-of-work (PoW) defense
 
