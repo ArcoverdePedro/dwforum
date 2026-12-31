@@ -30,7 +30,7 @@ services:
     environment:
       FORUM_TITLE: My Forum
       SUPERUSER: admin
-      SUPERPASS: change-this-password   # 10 to 72 characters, no $
+      SUPERPASS: change-me   # 10 to 72 characters, no $
     volumes:
       - forum-data:/data
       - forum-sock:/run/forum
