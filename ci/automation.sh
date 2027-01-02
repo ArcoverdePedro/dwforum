@@ -70,6 +70,15 @@ merge_into() {
   exit 1
 }
 
+# GitHub's API fails now and then (HTTP 502). Only for commands that just read.
+retry() {
+  for _ in 1 2 3 4 5; do
+    "$@" && return 0
+    sleep 20
+  done
+  return 1
+}
+
 # Number of the open PR from HEAD into BASE, or nothing.
 open_pr() {
   gh pr list --state open --head "$1" --base "$2" --json number,isCrossRepository \
@@ -232,18 +241,18 @@ daily() {
   # Waited for here: a run started with GITHUB_TOKEN triggers no workflow_run
   # when it ends.
   runs() { gh run list --workflow tests.yml --branch dev --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // 0'; }
-  last=$(runs)
+  last=$(retry runs)
   gh workflow run tests.yml --ref dev
   id=$last
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
     sleep 5
-    id=$(runs)
+    id=$(retry runs)
     [ "$id" = "$last" ] || break
   done
   [ "$id" != "$last" ] || { echo "the tests on dev did not start" >&2; exit 1; }
-  gh run watch "$id" --interval 20 >/dev/null
+  retry gh run watch "$id" --interval 20 >/dev/null
   RUN_URL="$SERVER/$GH_REPO/actions/runs/$id"
-  result=$(gh run view "$id" --json headSha,conclusion --jq '"\(.headSha) \(.conclusion)"')
+  result=$(retry gh run view "$id" --json headSha,conclusion --jq '"\(.headSha) \(.conclusion)"')
   echo "tests on dev: $result ($RUN_URL)"
   dev_result "${result% *}" "${result#* }"
 }
